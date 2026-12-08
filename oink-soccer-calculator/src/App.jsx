@@ -1,13 +1,13 @@
 import { shouldRunSetupAnalysis } from './lib/simulationReadiness.js';
 
 import { createSimulationCache, pendingSimulationJobs, validSimulationJob, setupSimulationKey } from './lib/simulationCache.js';
-import { indexOwnResults, fixtureProjection, blendProjections, playedPoints } from './lib/simulationPlanning.js';
+import { indexOwnResults, fixtureProjection, selectFixtureOutcomeRow, blendProjections, playedPoints } from './lib/simulationPlanning.js';
 import { compareSetup } from './lib/setupChanges.js';
 import { engineBoosts, engineLineup } from './lib/engineSimulation.js';
 import { selectMatchupDisplay } from './lib/simulationDisplay.js';
 import { getFixtureBoostState } from './lib/fixtureBoosts.js';
 import { createSimulationPool } from './lib/simulationPool.js';
-import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import React, { Component, useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { Plus, Trash2, Users, Zap, Activity, Pencil, Save, RotateCcw, Loader2, Bandage, X, TrendingUp, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, RefreshCw, Info } from 'lucide-react';
 import { useWallet } from '@txnlab/use-wallet-react';
 import WalletConnector from './components/WalletConnector';
@@ -2331,7 +2331,7 @@ export default function OinkSoccerCalc() {
         return;
       }
 
-      const simulated = seasonEngineResults[String(fixture.game_key)]?.[0];
+      const simulated = selectFixtureOutcomeRow(seasonEngineResults[String(fixture.game_key)]);
       if (!simulated) {
         home.unavailable += 1;
         away.unavailable += 1;
@@ -3503,6 +3503,7 @@ export default function OinkSoccerCalc() {
         )}
 
         {activeTab === 'season' && (
+          <SeasonErrorBoundary>
           <section id="tab-season" className="space-y-4">
             <div className="rounded-[10px] border border-[#1e2a3a] bg-[#161c28] p-4">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -3699,6 +3700,7 @@ export default function OinkSoccerCalc() {
               </div>
             </div>
           </section>
+          </SeasonErrorBoundary>
         )}
 
 
@@ -4007,6 +4009,35 @@ function SeasonPredictionTable({ rows, loading, myTeamIds }) {
       ))}
     </div>
   );
+}
+
+export class SeasonErrorBoundary extends Component {
+  state = { error: null };
+
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+
+  componentDidCatch(error, info) {
+    console.error('Season prediction failed to render', error, info);
+  }
+
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <section role="alert" className="rounded-[10px] border border-[#ff4444]/50 bg-[#161c28] p-4 text-sm text-[#ff9e9e]">
+        <div className="font-semibold">Season prediction could not render.</div>
+        <p className="mt-1 text-xs text-[#c7d0df]">{this.state.error.message || 'An unexpected simulation error occurred.'}</p>
+        <button
+          type="button"
+          onClick={() => this.setState({ error: null })}
+          className="mt-3 rounded border border-[#ff4444]/50 px-3 py-2 text-xs font-semibold text-[#ffb8b8]"
+        >
+          Retry season view
+        </button>
+      </section>
+    );
+  }
 }
 
 function BestSetupCard({ suggestion, liveSetup, analyzing, syncing = false, fallbackLabel = '', syncError = '', canAnalyze, lineupGaps = [], onInjuryOpen, error = '', progress = '' }) {
