@@ -1,7 +1,10 @@
 export function indexOwnResults(results) {
   const indexed = {};
-  for (const [job, rows] of Object.entries(results)) {
+  for (const [job, value] of Object.entries(results)) {
     if (!job.startsWith('own:')) continue;
+    const allRows = Array.isArray(value) ? value : value?.results;
+    if (!Array.isArray(allRows)) continue;
+    const rows = allRows.filter((row) => row && typeof row === 'object' && typeof row.key === 'string');
     const id = job.slice(4, job.lastIndexOf(':'));
     indexed[id] ||= {};
     for (const row of rows) indexed[id][row.key] = row;
@@ -13,9 +16,15 @@ export function fixtureProjection(results, ownIndex, fixtureId, own, boostKey = 
   const exact = Math.max(0, Math.min(100, Number(effectiveness) || 0));
   const key = boostKey ? `${boostKey}:${exact}` : 'baseline';
   const fallback = boostKey ? `${boostKey}:${Math.floor(exact / 25) * 25}` : 'baseline';
-  const row = own ? (ownIndex[fixtureId]?.[key] || ownIndex[fixtureId]?.[fallback]) : results[fixtureId]?.[0];
+  const leagueRows = Array.isArray(results[fixtureId]) ? results[fixtureId] : results[fixtureId]?.results;
+  const row = own ? (ownIndex[fixtureId]?.[key] || ownIndex[fixtureId]?.[fallback]) : leagueRows?.[0];
   if (!row || ![row.trials, row.wins, row.draws, row.losses, row.goalsFor, row.goalsAgainst].every(Number.isFinite) || row.trials <= 0 || row.wins + row.draws + row.losses !== row.trials) return null;
   return { win: 100 * row.wins / row.trials, draw: 100 * row.draws / row.trials, loss: 100 * row.losses / row.trials, myxG: row.goalsFor / row.trials, oppxG: row.goalsAgainst / row.trials };
+}
+
+export function selectFixtureOutcomeRow(value) {
+  const rows = Array.isArray(value) ? value : value?.results;
+  return Array.isArray(rows) ? rows.find((row) => row && typeof row === 'object') || null : null;
 }
 
 export function blendProjections(baseline, boosted, coverage) {
