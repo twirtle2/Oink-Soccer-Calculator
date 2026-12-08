@@ -18,7 +18,11 @@ class FakeWorker {
 
   postMessage({ jobs }) {
     const [job] = jobs;
-    setTimeout(() => this.onmessage?.({ data: { completed: job.key === 'fail' ? { key: job.key, error: 'bad request' } : resultFor(job) } }), 0);
+    setTimeout(() => {
+      const completed = job.key === 'fail' ? { key: job.key, error: 'bad request' } : resultFor(job);
+      this.onmessage?.({ data: { completed } });
+      this.onmessage?.({ data: { batchResults: [completed] } });
+    }, 0);
   }
 
   terminate() {
@@ -48,5 +52,13 @@ test('parallel pool rejects a failed worker instead of returning partial work', 
   FakeWorker.instances = [];
   const pool = createSimulationPool({ WorkerClass: FakeWorker, workerCount: 2 });
   await assert.rejects(pool.run({ baseUrl: '/', jobs: [{ key: 'fail', request: {} }] }), /bad request/);
+  pool.destroy();
+});
+
+test('parallel pool ignores trailing batch summaries after a completed job', async () => {
+  FakeWorker.instances = [];
+  const pool = createSimulationPool({ WorkerClass: FakeWorker, workerCount: 1 });
+  const [result] = await pool.run({ baseUrl: '/', jobs: [{ key: 'single', request: {} }] });
+  assert.equal(result.key, 'single');
   pool.destroy();
 });

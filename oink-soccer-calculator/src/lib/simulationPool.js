@@ -12,7 +12,7 @@ export function createSimulationPool({
   workerUrl = new URL('./simulationWorker.js', import.meta.url),
 } = {}) {
   if (!WorkerClass) throw new Error('Web workers are not supported in this browser.');
-  const count = Math.max(1, Math.floor(workerCount));
+  const count = Number.isFinite(workerCount) && workerCount >= 1 ? Math.floor(workerCount) : availableWorkerCount();
   const workers = Array.from({ length: count }, () => new WorkerClass(workerUrl, { type: 'module' }));
   const results = new Map();
   let nextJob = 0;
@@ -52,7 +52,8 @@ export function createSimulationPool({
     worker.onmessage = ({ data }) => {
       if (destroyed || batchFinished || !batch) return;
       const completed = data.completed;
-      if (!completed?.key || completed.error) {
+      if (!completed) return;
+      if (!completed.key || completed.error) {
         fail(new Error(completed?.error || data.error || 'Simulation failed.'));
         return;
       }
