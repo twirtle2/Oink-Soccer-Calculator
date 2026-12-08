@@ -6,6 +6,7 @@ import { compareSetup } from './lib/setupChanges.js';
 import { engineBoosts, engineLineup } from './lib/engineSimulation.js';
 import { selectMatchupDisplay } from './lib/simulationDisplay.js';
 import { getFixtureBoostState } from './lib/fixtureBoosts.js';
+import { createSimulationPool } from './lib/simulationPool.js';
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { Plus, Trash2, Users, Zap, Activity, Pencil, Save, RotateCcw, Loader2, Bandage, X, TrendingUp, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, RefreshCw, Info } from 'lucide-react';
 import { useWallet } from '@txnlab/use-wallet-react';
@@ -2062,24 +2063,50 @@ export default function OinkSoccerCalc() {
     });
   }, [seasonPredictionLoading, seasonFixtures, teamSeasonFixtures, seasonTeams, ownedTeamModels, seasonBoosts, detectedMyTeamIds, heldItems, myBoostState.effectivenessPct, effectiveMySquad]);
   const seasonEngineFingerprint = JSON.stringify(seasonEngineJobs);
+  const seasonCacheRef = useRef(null);
+  if (!seasonCacheRef.current) seasonCacheRef.current = createSimulationCache(64, {
+    storage: getSimulationSessionStorage(), storageKey: 'oink-season-sim-v3',
+  });
+  const seasonPoolRef = useRef(null);
   const completedSeasonFingerprint = useRef('');
+  useEffect(() => () => seasonPoolRef.current?.destroy(), []);
   const [seasonEngine, setSeasonEngine] = useState({ fingerprint: '', status: 'idle', results: {}, progress: 0, total: 0, error: '' });
   useEffect(() => {
     if (activeTab !== 'season' || !seasonEngineJobs.length || completedSeasonFingerprint.current === seasonEngineFingerprint) return undefined;
-    const worker = new Worker(new URL('./lib/simulationWorker.js', import.meta.url), { type: 'module' });
     setSeasonEngine({ fingerprint: seasonEngineFingerprint, status: 'running', results: {}, progress: 0, total: seasonEngineJobs.length, error: '' });
-    worker.onmessage = ({ data }) => {
-      if (data.error) { setSeasonEngine({ fingerprint: seasonEngineFingerprint, status: 'error', results: {}, progress: 0, total: seasonEngineJobs.length, error: data.error }); worker.terminate(); return; }
-      if (!data.batchResults) { setSeasonEngine((state) => ({ ...state, progress: data.progress || 0 })); return; }
-      const failures = data.batchResults.filter((job) => job.error);
-      const results = Object.fromEntries(data.batchResults.filter((job) => !job.error && job.results?.length).map((job) => [job.key, job.results]));
+    const completed = {};
+    const pending = seasonEngineJobs.filter((job) => {
+      const saved = seasonCacheRef.current.get(job.key);
+      if (!saved) return true;
+      completed[job.key] = saved;
+      return false;
+    });
+    if (!pending.length) {
+      completedSeasonFingerprint.current = seasonEngineFingerprint;
+      setSeasonEngine({ fingerprint: seasonEngineFingerprint, status: 'done', results: completed, progress: seasonEngineJobs.length, total: seasonEngineJobs.length, error: '' });
+      return undefined;
+    }
+    let cancelled = false;
+    seasonPoolRef.current ||= createSimulationPool();
+    seasonPoolRef.current.run({
+      baseUrl: new URL(import.meta.env.BASE_URL, window.location.href).href,
+      jobs: pending,
+      onProgress: (progress) => {
+        if (!cancelled) setSeasonEngine((state) => ({ ...state, progress: seasonEngineJobs.length - pending.length + progress }));
+      },
+    }).then((batchResults) => {
+      if (cancelled) return;
+      batchResults.forEach((job) => {
+        completed[job.key] = job;
+        if (validSimulationJob(job)) seasonCacheRef.current.set(job.key, job, { persist: true });
+      });
+      const failures = batchResults.filter((job) => !validSimulationJob(job));
       if (!failures.length) completedSeasonFingerprint.current = seasonEngineFingerprint;
-      setSeasonEngine({ fingerprint: seasonEngineFingerprint, status: failures.length ? 'error' : 'done', results, progress: data.batchResults.length, total: seasonEngineJobs.length, error: failures.length ? `${failures.length} fixture simulations failed.` : '' });
-      worker.terminate();
-    };
-    worker.onerror = () => { setSeasonEngine({ fingerprint: seasonEngineFingerprint, status: 'error', results: {}, progress: 0, total: seasonEngineJobs.length, error: 'Season simulation failed.' }); worker.terminate(); };
-    worker.postMessage({ baseUrl: new URL(import.meta.env.BASE_URL, window.location.href).href, jobs: seasonEngineJobs });
-    return () => worker.terminate();
+      setSeasonEngine({ fingerprint: seasonEngineFingerprint, status: failures.length ? 'error' : 'done', results: completed, progress: seasonEngineJobs.length, total: seasonEngineJobs.length, error: failures.length ? `${failures.length} fixture simulations failed.` : '' });
+    }).catch((error) => {
+      if (!cancelled) setSeasonEngine({ fingerprint: seasonEngineFingerprint, status: 'error', results: completed, progress: 0, total: seasonEngineJobs.length, error: error.message || 'Season simulation failed.' });
+    });
+    return () => { cancelled = true; };
   }, [activeTab, seasonEngineFingerprint, seasonEngineJobs]);
   const seasonEngineResults = useMemo(() => seasonEngine.fingerprint === seasonEngineFingerprint ? seasonEngine.results : {}, [seasonEngine, seasonEngineFingerprint]);
   const ownSimulationIndex = useMemo(() => indexOwnResults(seasonEngineResults), [seasonEngineResults]);
