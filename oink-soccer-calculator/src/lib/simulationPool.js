@@ -23,8 +23,10 @@ export function createSimulationPool({
   const destroy = () => {
     if (destroyed) return;
     destroyed = true;
-    batchFinished = true;
+    const rejectActiveBatch = !batchFinished && batch;
+    if (rejectActiveBatch) batchFinished = true;
     workers.forEach((worker) => worker.terminate());
+    if (rejectActiveBatch) batch.reject(new Error('Simulation pool was destroyed.'));
   };
 
   const fail = (error) => {
@@ -62,6 +64,7 @@ export function createSimulationPool({
         return;
       }
       results.set(completed.key, completed);
+      batch.onComplete(completed);
       batch.onProgress(results.size, batch.jobs.length);
       runNext(worker);
     };
@@ -69,7 +72,7 @@ export function createSimulationPool({
   });
 
   return {
-    run({ baseUrl, jobs, onProgress = () => {} }) {
+    run({ baseUrl, jobs, onProgress = () => {}, onComplete = () => {} }) {
       return new Promise((resolve, reject) => {
         if (destroyed) {
           reject(new Error('Simulation pool has been destroyed.'));
@@ -79,7 +82,7 @@ export function createSimulationPool({
           reject(new Error('A simulation batch is already running.'));
           return;
         }
-        batch = { baseUrl, jobs, onProgress, resolve, reject };
+        batch = { baseUrl, jobs, onProgress, onComplete, resolve, reject };
         batchFinished = false;
         nextJob = 0;
         results.clear();

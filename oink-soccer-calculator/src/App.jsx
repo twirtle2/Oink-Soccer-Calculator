@@ -2094,6 +2094,10 @@ export default function OinkSoccerCalc() {
     pool.run({
       baseUrl: new URL(import.meta.env.BASE_URL, window.location.href).href,
       jobs: pending,
+      onComplete: (job) => {
+        const entry = pending.find((item) => item.key === job.key);
+        if (entry && validSimulationJob(job)) seasonCacheRef.current.set(entry.cacheKey, job, { persist: true });
+      },
       onProgress: (progress) => {
         if (!cancelled) setSeasonEngine((state) => ({ ...state, progress: seasonEngineJobs.length - pending.length + progress }));
       },
@@ -2101,8 +2105,6 @@ export default function OinkSoccerCalc() {
       if (cancelled) return;
       batchResults.forEach((job) => {
         completed[job.key] = job;
-        const entry = pending.find((item) => item.key === job.key);
-        if (entry && validSimulationJob(job)) seasonCacheRef.current.set(entry.cacheKey, job, { persist: true });
       });
       const failures = batchResults.filter((job) => !validSimulationJob(job));
       if (!failures.length) completedSeasonFingerprint.current = seasonEngineFingerprint;
@@ -2131,11 +2133,10 @@ export default function OinkSoccerCalc() {
 
   const catalogOutOfDate = Boolean(gameCounter?.season && catalogSeason && Number(gameCounter.season) !== Number(catalogSeason));
 
-  const simulationWorkerRef = useRef(null);
+  const matchupPoolRef = useRef(null);
   const matchupCacheRef = useRef(null);
   if (!matchupCacheRef.current) matchupCacheRef.current = createSimulationCache(16, { storage: getSimulationSessionStorage(), storageKey: 'oink-matchup-sim-v2' });
   const [engineSimulation, setEngineSimulation] = useState({ status: 'idle', fingerprint: '', results: [], error: '' });
-  useEffect(() => () => simulationWorkerRef.current?.terminate(), []);
 
   const engineRequest = useMemo(() => {
     if (!setupReady || !selectedFixture || selectedFixture.game_result || effectiveMyTeam.length < 5 || opponentTeam.length < 5 || importingTeamUrl || autoAnalyzing) return null;
@@ -2162,31 +2163,32 @@ export default function OinkSoccerCalc() {
       const cached = matchupCacheRef.current.get(engineFingerprint);
       if (cached) { setEngineSimulation({ status: 'done', fingerprint: engineFingerprint, results: cached, error: '' }); return; }
     }
-    simulationWorkerRef.current?.terminate();
-    const worker = new Worker(new URL('./lib/simulationWorker.js', import.meta.url), { type: 'module' });
-    simulationWorkerRef.current = worker;
+    matchupPoolRef.current?.destroy();
+    const pool = createSimulationPool();
+    matchupPoolRef.current = pool;
     setEngineSimulation({ status: 'running', fingerprint: engineFingerprint, results: [], error: '' });
-    worker.onmessage = ({ data }) => {
-      if (simulationWorkerRef.current !== worker) return;
-      if (!data.error && data.results?.length && data.results.every((result) => validSimulationJob({ results: [result] }))) matchupCacheRef.current.set(engineFingerprint, data.results, { persist: true });
-      setEngineSimulation({ status: data.error ? 'error' : 'done', fingerprint: engineFingerprint, results: data.results || [], error: data.error || '' });
-      worker.terminate();
-      simulationWorkerRef.current = null;
-    };
-    worker.onerror = () => {
-      if (simulationWorkerRef.current !== worker) return;
-      setEngineSimulation({ status: 'error', fingerprint: engineFingerprint, results: [], error: 'Could not run the game engine. Try again.' });
-      worker.terminate();
-      simulationWorkerRef.current = null;
-    };
-    worker.postMessage({ baseUrl: new URL(import.meta.env.BASE_URL, window.location.href).href, request: engineRequest });
+    pool.run({
+      baseUrl: new URL(import.meta.env.BASE_URL, window.location.href).href,
+      jobs: [{ key: 'matchup', request: engineRequest }],
+    }).then(([job]) => {
+      if (matchupPoolRef.current !== pool) return;
+      if (!job || !validSimulationJob(job)) throw new Error(job?.error || 'No valid matchup simulation was returned.');
+      setEngineSimulation({ status: 'done', fingerprint: engineFingerprint, results: job.results, error: '' });
+      pool.destroy();
+      matchupPoolRef.current = null;
+    }).catch((error) => {
+      if (matchupPoolRef.current !== pool) return;
+      setEngineSimulation({ status: 'error', fingerprint: engineFingerprint, results: [], error: error.message || 'Could not run the game engine. Try again.' });
+      pool.destroy();
+      matchupPoolRef.current = null;
+    });
   }, [engineRequest, engineFingerprint]);
   useEffect(() => {
     if (activeTab !== 'matchup' || !engineRequest) return undefined;
     runEngineSimulation(true);
     return () => {
-      simulationWorkerRef.current?.terminate();
-      simulationWorkerRef.current = null;
+      matchupPoolRef.current?.destroy();
+      matchupPoolRef.current = null;
     };
   }, [activeTab, engineRequest, runEngineSimulation]);
   const currentEngineSimulation = engineSimulation.fingerprint === engineFingerprint ? engineSimulation : { status: 'idle', results: [], error: '' };

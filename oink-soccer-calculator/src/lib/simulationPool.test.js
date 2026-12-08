@@ -38,11 +38,13 @@ class FakeWorker {
 test('parallel pool preserves input order, reuses warm workers, and reports progress', async () => {
   FakeWorker.instances = [];
   const progress = [];
+  const completed = [];
   const pool = createSimulationPool({ WorkerClass: FakeWorker, workerCount: 3, workerUrl: new URL('./simulationWorker.js', import.meta.url) });
   assert.equal(FakeWorker.instances.length, 3);
   const jobs = ['a', 'b', 'c', 'd', 'e'].map((key) => ({ key, request: {} }));
-  const results = await pool.run({ baseUrl: '/', jobs, onProgress: (done, total) => progress.push([done, total]) });
+  const results = await pool.run({ baseUrl: '/', jobs, onComplete: (job) => completed.push(job.key), onProgress: (done, total) => progress.push([done, total]) });
   assert.deepEqual(results.map((result) => result.key), jobs.map((job) => job.key));
+  assert.deepEqual(completed, jobs.map((job) => job.key));
   assert.deepEqual(progress, [[1, 5], [2, 5], [3, 5], [4, 5], [5, 5]]);
   assert.ok(FakeWorker.instances.every((worker) => !worker.terminated));
 
@@ -84,4 +86,12 @@ test('parallel pool prevents an overlapping batch from replacing active callback
   await assert.rejects(pool.run({ baseUrl: '/', jobs: [{ key: 'second', request: {} }] }), /already running/);
   assert.equal((await first)[0].key, 'first');
   pool.destroy();
+});
+
+test('parallel pool settles an active batch when destroyed', async () => {
+  FakeWorker.instances = [];
+  const pool = createSimulationPool({ WorkerClass: FakeWorker, workerCount: 1 });
+  const run = pool.run({ baseUrl: '/', jobs: [{ key: 'slow', request: {} }] });
+  pool.destroy();
+  await assert.rejects(run, /destroyed/);
 });
