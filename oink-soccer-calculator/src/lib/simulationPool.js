@@ -51,6 +51,10 @@ export function createSimulationPool({
   workers.forEach((worker) => {
     worker.onmessage = ({ data }) => {
       if (destroyed || batchFinished || !batch) return;
+      if (data.error) {
+        fail(new Error(data.error));
+        return;
+      }
       const completed = data.completed;
       if (!completed) return;
       if (!completed.key || completed.error) {
@@ -69,6 +73,10 @@ export function createSimulationPool({
       return new Promise((resolve, reject) => {
         if (destroyed) {
           reject(new Error('Simulation pool has been destroyed.'));
+          return;
+        }
+        if (batch && !batchFinished) {
+          reject(new Error('A simulation batch is already running.'));
           return;
         }
         batch = { baseUrl, jobs, onProgress, resolve, reject };

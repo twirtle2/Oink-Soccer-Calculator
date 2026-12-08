@@ -2063,20 +2063,22 @@ export default function OinkSoccerCalc() {
     });
   }, [seasonPredictionLoading, seasonFixtures, teamSeasonFixtures, seasonTeams, ownedTeamModels, seasonBoosts, detectedMyTeamIds, heldItems, myBoostState.effectivenessPct, effectiveMySquad]);
   const seasonEngineFingerprint = JSON.stringify(seasonEngineJobs);
+  const seasonEngineJobEntries = useMemo(() => (
+    seasonEngineJobs.map((job) => ({ ...job, cacheKey: JSON.stringify({ key: job.key, request: job.request }) }))
+  ), [seasonEngineJobs]);
   const seasonCacheRef = useRef(null);
-  if (!seasonCacheRef.current) seasonCacheRef.current = createSimulationCache(64, {
-    storage: getSimulationSessionStorage(), storageKey: 'oink-season-sim-v3',
+  if (!seasonCacheRef.current) seasonCacheRef.current = createSimulationCache(128, {
+    storage: getSimulationSessionStorage(), storageKey: 'oink-season-sim-v4',
   });
   const seasonPoolRef = useRef(null);
   const completedSeasonFingerprint = useRef('');
-  useEffect(() => () => seasonPoolRef.current?.destroy(), []);
   const [seasonEngine, setSeasonEngine] = useState({ fingerprint: '', status: 'idle', results: {}, progress: 0, total: 0, error: '' });
   useEffect(() => {
     if (activeTab !== 'season' || !seasonEngineJobs.length || completedSeasonFingerprint.current === seasonEngineFingerprint) return undefined;
     setSeasonEngine({ fingerprint: seasonEngineFingerprint, status: 'running', results: {}, progress: 0, total: seasonEngineJobs.length, error: '' });
     const completed = {};
-    const pending = seasonEngineJobs.filter((job) => {
-      const saved = seasonCacheRef.current.get(job.key);
+    const pending = seasonEngineJobEntries.filter((job) => {
+      const saved = seasonCacheRef.current.get(job.cacheKey);
       if (!saved) return true;
       completed[job.key] = saved;
       return false;
@@ -2087,8 +2089,9 @@ export default function OinkSoccerCalc() {
       return undefined;
     }
     let cancelled = false;
-    seasonPoolRef.current ||= createSimulationPool();
-    seasonPoolRef.current.run({
+    const pool = createSimulationPool();
+    seasonPoolRef.current = pool;
+    pool.run({
       baseUrl: new URL(import.meta.env.BASE_URL, window.location.href).href,
       jobs: pending,
       onProgress: (progress) => {
@@ -2098,7 +2101,8 @@ export default function OinkSoccerCalc() {
       if (cancelled) return;
       batchResults.forEach((job) => {
         completed[job.key] = job;
-        if (validSimulationJob(job)) seasonCacheRef.current.set(job.key, job, { persist: true });
+        const entry = pending.find((item) => item.key === job.key);
+        if (entry && validSimulationJob(job)) seasonCacheRef.current.set(entry.cacheKey, job, { persist: true });
       });
       const failures = batchResults.filter((job) => !validSimulationJob(job));
       if (!failures.length) completedSeasonFingerprint.current = seasonEngineFingerprint;
@@ -2106,8 +2110,12 @@ export default function OinkSoccerCalc() {
     }).catch((error) => {
       if (!cancelled) setSeasonEngine({ fingerprint: seasonEngineFingerprint, status: 'error', results: completed, progress: 0, total: seasonEngineJobs.length, error: error.message || 'Season simulation failed.' });
     });
-    return () => { cancelled = true; };
-  }, [activeTab, seasonEngineFingerprint, seasonEngineJobs]);
+    return () => {
+      cancelled = true;
+      pool.destroy();
+      if (seasonPoolRef.current === pool) seasonPoolRef.current = null;
+    };
+  }, [activeTab, seasonEngineFingerprint, seasonEngineJobEntries, seasonEngineJobs]);
   const seasonEngineResults = useMemo(() => seasonEngine.fingerprint === seasonEngineFingerprint ? seasonEngine.results : {}, [seasonEngine, seasonEngineFingerprint]);
   const ownSimulationIndex = useMemo(() => indexOwnResults(seasonEngineResults), [seasonEngineResults]);
   const simulatedFixture = useCallback((fixture, own, boostKey = '', effectiveness = 100) => fixtureProjection(seasonEngineResults, ownSimulationIndex, String(fixture.game_key), own, boostKey, effectiveness), [seasonEngineResults, ownSimulationIndex]);

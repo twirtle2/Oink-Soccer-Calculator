@@ -6,6 +6,7 @@ const resultFor = (job) => ({ key: job.key, results: [{ trials: 1, wins: 1, draw
 
 class FakeWorker {
   static instances = [];
+  static startFailure = false;
 
   constructor(url, options) {
     this.url = url;
@@ -19,6 +20,10 @@ class FakeWorker {
   postMessage({ jobs }) {
     const [job] = jobs;
     setTimeout(() => {
+      if (FakeWorker.startFailure) {
+        this.onmessage?.({ data: { error: 'engine download failed' } });
+        return;
+      }
       const completed = job.key === 'fail' ? { key: job.key, error: 'bad request' } : resultFor(job);
       this.onmessage?.({ data: { completed } });
       this.onmessage?.({ data: { batchResults: [completed] } });
@@ -60,5 +65,23 @@ test('parallel pool ignores trailing batch summaries after a completed job', asy
   const pool = createSimulationPool({ WorkerClass: FakeWorker, workerCount: 1 });
   const [result] = await pool.run({ baseUrl: '/', jobs: [{ key: 'single', request: {} }] });
   assert.equal(result.key, 'single');
+  pool.destroy();
+});
+
+test('parallel pool rejects top-level worker startup errors', async () => {
+  FakeWorker.instances = [];
+  FakeWorker.startFailure = true;
+  const pool = createSimulationPool({ WorkerClass: FakeWorker, workerCount: 1 });
+  await assert.rejects(pool.run({ baseUrl: '/', jobs: [{ key: 'slow', request: {} }] }), /engine download failed/);
+  FakeWorker.startFailure = false;
+  pool.destroy();
+});
+
+test('parallel pool prevents an overlapping batch from replacing active callbacks', async () => {
+  FakeWorker.instances = [];
+  const pool = createSimulationPool({ WorkerClass: FakeWorker, workerCount: 1 });
+  const first = pool.run({ baseUrl: '/', jobs: [{ key: 'first', request: {} }] });
+  await assert.rejects(pool.run({ baseUrl: '/', jobs: [{ key: 'second', request: {} }] }), /already running/);
+  assert.equal((await first)[0].key, 'first');
   pool.destroy();
 });
