@@ -2173,6 +2173,7 @@ export default function OinkSoccerCalc() {
     }).then(([job]) => {
       if (matchupPoolRef.current !== pool) return;
       if (!job || !validSimulationJob(job)) throw new Error(job?.error || 'No valid matchup simulation was returned.');
+      matchupCacheRef.current.set(engineFingerprint, job.results, { persist: true });
       setEngineSimulation({ status: 'done', fingerprint: engineFingerprint, results: job.results, error: '' });
       pool.destroy();
       matchupPoolRef.current = null;
