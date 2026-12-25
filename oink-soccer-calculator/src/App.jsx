@@ -2883,27 +2883,10 @@ export default function OinkSoccerCalc() {
                 )}
                 {selectedFixturePending && <button type="button" onClick={() => setFixtureBoostRevision(n => n + 1)} disabled={importingTeamUrl} className="mt-3 inline-flex items-center gap-1.5 rounded border border-[#253040] px-3 py-2 text-xs font-semibold text-[#d0d7e5] disabled:opacity-50"><RefreshCw size={14} aria-hidden="true"/>Refresh lineups and boosts</button>}
                 {selectedFixture && !selectedFixture.game_result && !selectedFixturePending && <p className="mt-2 text-xs text-[#ffcf66]">Kickoff has passed or its time is unavailable. No new forecast.</p>}
-                {opponentConditional && <p className="mt-2 text-xs text-[#ffcf66]">Opponent tactics incomplete. Setup search tests {opponentEvidence.variants.length} equally weighted assumptions; no probabilities are assigned to them. Item comparisons wait for confirmed tactics.</p>}
+                {opponentConditional && <p className="mt-2 text-xs text-[#ffcf66]">Opponent tactics incomplete. Item comparisons unavailable.</p>}
                 {importedOpponentTeamId && oppBoostState.fetchError && <p className="mt-2 text-xs text-[#ffcf66]">Opponent boost check failed. Refresh before forecasting.</p>}
-                {importedOpponentTeamId && oppBoostContext && selectedFixture && <p className="mt-2 text-xs text-[#aebbd0]">Opponent: {oppBoostState.boosts.length} active boost(s), {oppBoostState.effectivenessPct == null ? 'effectiveness unavailable' : `${formatNumber(oppBoostState.effectivenessPct)}% current effectiveness`}; {oppBoostContext.boosts.length} confirmed to cover this fixture. Forecasts require known boost windows.</p>}
-                {selectedFixture && !selectedFixture.game_result && <div className="mt-3 border-t border-[#253040] pt-3 text-xs text-[#c7d0df]">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="font-semibold text-[#e8edf5]">Game engine simulations</div>
-                    <button type="button" onClick={() => runEngineSimulation(false)} disabled={!engineRequest || currentEngineSimulation.status === 'running'} className="rounded border border-[#00e676]/50 px-3 py-2 font-semibold text-[#9af7cb] disabled:cursor-not-allowed disabled:opacity-50">{currentEngineSimulation.status === 'running' ? 'Simulating…' : 'Run 5,000 matches'}</button>
-                  </div>
-                  <p className="mt-1 text-[#aebbd0]">Runs the pinned public v2 engine using {topSuggestion?.supported ? 'the independently supported setup' : 'your current setup'}, reported injuries projected to kickoff and known fixture boosts. {opponentConditional ? 'The 5,000-match forecast uses the neutral missing-field assumption only; the tactical search tests other cases.' : 'Each held item replaces your current boost for comparison.'}</p>
-                  {currentEngineSimulation.status === 'error' && <p role="alert" className="mt-2 text-[#ff9e9e]">{currentEngineSimulation.error}</p>}
-                  {currentEngineSimulation.status === 'done' && currentEngineSimulation.results.map((result, index, rows) => {
-                    const base = rows[0];
-                    const win = 100 * result.wins / result.trials;
-                    const draw = 100 * result.draws / result.trials;
-                    const points = (3 * result.wins + result.draws) / result.trials;
-                    const basePoints = (3 * base.wins + base.draws) / base.trials;
-                    const item = getHeldPerformanceItems(heldItems).find((entry) => entry.boostKey === result.key);
-                    return <div key={result.key} className="mt-2 rounded-md bg-[#111620] p-2.5"><div className="font-semibold text-[#e8edf5]">{index === 0 ? 'Current boost state' : item?.label || result.key}</div><div className="mt-1">Expected points {formatNumber(points, 2)}{index > 0 ? ` (${points >= basePoints ? '+' : ''}${formatNumber(points - basePoints, 2)} pts)` : ''} · Win {formatNumber(win)}% · Draw {formatNumber(draw)}%</div></div>;
-                  })}
-                  {currentEngineSimulation.status === 'done' && <p className="mt-2 text-[#aebbd0]">A 5,000-match sample has up to about 1.4 percentage points of sampling uncertainty; results vary with the seed. Future lineup changes, unknown boosts and item expiry are not predicted; item comparisons are shown only with verified current effectiveness.</p>}
-                </div>}
+                {importedOpponentTeamId && oppBoostContext && selectedFixture && <p className="mt-2 text-xs text-[#aebbd0]">Opponent boosts confirmed for kickoff: {oppBoostContext.boosts.length}.</p>}
+
               </div>
 
               {selectedFixture ? (
@@ -2913,7 +2896,7 @@ export default function OinkSoccerCalc() {
                       suggestion={topSuggestion}
                       error={autoError}
                       progress={autoProgress}
-                      liveSetup={selectedOwnedTeamId ? ownedTeamModels[selectedOwnedTeamId] : null}
+                      liveSetup={projectedOwnedModel}
                       analyzing={autoAnalyzing || importingTeamUrl}
                       syncing={walletSyncing}
                       fallbackLabel={setupFallbackLabel}
@@ -2936,6 +2919,24 @@ export default function OinkSoccerCalc() {
                   </div>
                 </>
               ) : null}
+                {selectedFixture && !selectedFixture.game_result && <div className="rounded-[10px] border border-[#1e2a3a] bg-[#161c28] p-3 text-xs text-[#c7d0df]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-semibold text-[#e8edf5]">Item and match simulations</div>
+                    <button type="button" onClick={() => runEngineSimulation(false)} disabled={!engineRequest || currentEngineSimulation.status === 'running'} className="rounded border border-[#00e676]/50 px-3 py-2 font-semibold text-[#9af7cb] disabled:cursor-not-allowed disabled:opacity-50">{currentEngineSimulation.status === 'running' ? 'Simulating…' : 'Run 5,000 matches'}</button>
+                  </div>
+                  <p className="mt-1 text-[#aebbd0]">Uses {topSuggestion?.supported ? 'the independently supported setup' : 'your current setup'}, reported injuries at kickoff and confirmed boosts. {opponentConditional ? 'Match odds use the neutral missing-field assumption.' : 'Held items replace your current boost for comparison.'}</p>
+                  {currentEngineSimulation.status === 'error' && <p role="alert" className="mt-2 text-[#ff9e9e]">{currentEngineSimulation.error}</p>}
+                  {currentEngineSimulation.status === 'done' && currentEngineSimulation.results.map((result, index, rows) => {
+                    const base = rows[0];
+                    const win = 100 * result.wins / result.trials;
+                    const draw = 100 * result.draws / result.trials;
+                    const points = (3 * result.wins + result.draws) / result.trials;
+                    const basePoints = (3 * base.wins + base.draws) / base.trials;
+                    const item = getHeldPerformanceItems(heldItems).find((entry) => entry.boostKey === result.key);
+                    return <div key={result.key} className="mt-2 rounded-md bg-[#111620] p-2.5"><div className="font-semibold text-[#e8edf5]">{index === 0 ? 'Current boost state' : item?.label || result.key}</div><div className="mt-1">Expected points {formatNumber(points, 2)}{index > 0 ? ` (${points >= basePoints ? '+' : ''}${formatNumber(points - basePoints, 2)} pts)` : ''} · Win {formatNumber(win)}% · Draw {formatNumber(draw)}%</div></div>;
+                  })}
+                  {currentEngineSimulation.status === 'done' && <p className="mt-2 text-[#aebbd0]">A 5,000-match sample has up to about ±1.4 percentage points of win-rate sampling uncertainty. Future lineup changes, boosts and item expiry remain unknown.</p>}
+                </div>}
           </section>
         )}
 
@@ -3548,7 +3549,7 @@ function BestSetupCard({ suggestion, liveSetup, analyzing, syncing = false, fall
               </div>
             )}
           </div>
-          <p className="mt-1 text-xs text-[#aebbd0]">{suggestion.conditional ? 'Equal-weight hypothetical opponent cases.' : 'Confirmed current opponent tactics.'} Bounded search; no guarantee of the best setup.</p>
+          <p className="mt-1 text-xs text-[#aebbd0]">{suggestion.conditional ? 'Equal-weight hypothetical opponent cases; their likelihood is unknown.' : 'Confirmed current opponent tactics.'} Bounded search; no guarantee of the best setup.</p>
           {suggestion.quality && <div className="mt-2 text-sm font-semibold text-[#e8edf5]">{formatNumber(suggestion.quality.chosenExpectedPoints, 2)} expected league points per match <span className="text-xs font-normal text-[#aebbd0]">(current: {formatNumber(suggestion.quality.baselineExpectedPoints, 2)})</span></div>}
           {suggestion.supported && suggestion.quality?.deltaInterval95 && <p className="mt-1 text-xs text-[#9af7cb]">Estimated gain +{formatNumber(suggestion.quality.deltaExpectedPoints, 2)} pts; approx. 95% sampling interval {formatNumber(suggestion.quality.deltaInterval95[0], 2)} to {formatNumber(suggestion.quality.deltaInterval95[1], 2)} pts.</p>}
           {!suggestion.supported && suggestion.alternativeQuality && <p className="mt-1 text-xs text-[#aebbd0]">No independently supported improvement. Best searched alternative: {formatNumber(suggestion.alternativeQuality.deltaExpectedPoints, 2)} pts vs current; {Array.isArray(suggestion.alternativeQuality.deltaInterval95) ? `approx. 95% sampling interval ${formatNumber(suggestion.alternativeQuality.deltaInterval95[0], 2)} to ${formatNumber(suggestion.alternativeQuality.deltaInterval95[1], 2)} pts.` : 'uncertain.'}</p>}
