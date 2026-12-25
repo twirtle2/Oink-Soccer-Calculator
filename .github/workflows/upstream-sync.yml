@@ -87,10 +87,17 @@ jobs:
             ## Why
             The live S19 counter and published official allocation now agree.
 
+            ## What changed
+            Added the verified assigned S19 catalog and matching manifest.
+
             ## Scope
             Generated catalog and manifest only. Every assignment matched the
             exact block-seeded replay from the pinned official v2.1.1 allocator.
             No model changes or raw candidate data.
+
+            ## Blast Radius
+            Season 19 forecast readiness and versioned data caches only.
+            No deployment or merge unless the exact-head verification passes.
 
             ## Verification
             Local tests/lint/build and a separate exact-head hosted drift check

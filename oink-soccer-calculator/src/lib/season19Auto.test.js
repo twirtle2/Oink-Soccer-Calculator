@@ -2,12 +2,12 @@ import process from 'node:process';
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, rmSync, readdirSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, rmSync, readdirSync, symlinkSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { s19Readiness, committedFile, publishVerifiedFiles, validateReplayExport, buildVerifiedFiles,
-  verifyPublicFixture, S19_SOURCE_FILES, S19_CATALOG_FILE, MANIFEST_FILE } from '../../scripts/sync-season19-catalog.mjs';
+  verifyPublicFixture, stableAllocationEvidence, S19_SOURCE_FILES, S19_CATALOG_FILE, MANIFEST_FILE } from '../../scripts/sync-season19-catalog.mjs';
 import { makeSyntheticS19Fixture } from '../../testdata/syntheticSeason19.mjs';
 
 const config = { current_season: 19, seasons: [{ season: 19, assets_path: S19_SOURCE_FILES.assets, round: 1234 }] };
@@ -36,6 +36,53 @@ test('official source reader uses committed bytes only, rejects unknown paths an
     assert.equal(committedFile(dir, 'missing.csv', true), null);
     assert.throws(() => committedFile(dir, 'missing.csv'), /invalid official committed/);
     assert.throws(() => committedFile(dir, 'link.csv'), /invalid official committed/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('irrelevant official commits do not invalidate S19 allocation evidence, even from shallow checkout', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'oink-evidence-fixture-'));
+  const upstream = path.join(dir, 'upstream');
+  const shallow = path.join(dir, 'shallow');
+  mkdirSync(upstream);
+  const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const commit = (message) => {
+    git(upstream, 'add', '.');
+    git(upstream, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', message);
+    return git(upstream, 'rev-parse', 'HEAD');
+  };
+  try {
+    git(upstream, 'init', '-q');
+    const inputs = ['cmd/allocation/config.json', ...Object.values(S19_SOURCE_FILES), 'v2/model.go'];
+    for (const input of inputs) {
+      mkdirSync(path.dirname(path.join(upstream, input)), { recursive: true });
+      writeFileSync(path.join(upstream, input), `fictional fixture: ${input}`);
+    }
+    const allocationCommit = commit('official data fixture');
+    const fixtureTree = git(upstream, 'rev-parse', 'HEAD:v2');
+    const initial = stableAllocationEvidence(upstream, fixtureTree);
+    assert.equal(initial.sourceRef, allocationCommit);
+    writeFileSync(path.join(upstream, 'README.md'), 'unrelated documentation');
+    const docsHead = commit('documentation only');
+    assert.notEqual(docsHead, allocationCommit);
+    assert.deepEqual(stableAllocationEvidence(upstream, fixtureTree), initial);
+    git(dir, 'clone', '--quiet', '--depth=1', `file://${upstream}`, shallow);
+    assert.equal(git(shallow, 'rev-parse', '--is-shallow-repository'), 'true');
+    assert.deepEqual(stableAllocationEvidence(shallow, fixtureTree), initial);
+    // The inspected checkout remains at the latest docs commit.
+    assert.equal(git(shallow, 'rev-parse', 'HEAD'), docsHead);
+    writeFileSync(path.join(upstream, S19_SOURCE_FILES.assignments), 'new fictional allocation');
+    const next = commit('new assignment fixture');
+    assert.equal(stableAllocationEvidence(upstream, fixtureTree).sourceRef, next);
+    assert.throws(() => stableAllocationEvidence(upstream, '0'.repeat(40)), /allocator tree changed/);
+    if (process.env.OINK_TEST_FIXTURE_DIR) {
+      const exported = JSON.parse(readFileSync(path.join(process.env.OINK_TEST_FIXTURE_DIR, 'export.json')));
+      const args = { round: exported.round, dataset: readFileSync(process.env.OINK_TEST_FC27_DATASET),
+        assets: readFileSync(path.join(process.env.OINK_TEST_FIXTURE_DIR, 'assets.csv')),
+        assignments: readFileSync(path.join(process.env.OINK_TEST_FIXTURE_DIR, 'assignments.csv')),
+        exported: { ...exported, sourceRef: initial.sourceRef }, ...initial };
+      const docsEvidence = stableAllocationEvidence(shallow, fixtureTree);
+      assert.deepEqual(buildVerifiedFiles({ ...args, ...docsEvidence }), buildVerifiedFiles(args));
+    }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -68,6 +115,7 @@ test('public fixture preflight exercises actual ordered-slot importer and refuse
   const { catalog, teams, myTeamId, opponentTeamId } = makeSyntheticS19Fixture();
   const fixture = { game_key: 'synthetic-game', home_team_id: myTeamId, away_team_id: opponentTeamId, game_time: '2027-01-01T00:00:00Z' };
   let invalidBoost = false;
+  let unknownEffectiveness = false;
   let invalidFixture = false;
   const requests = [];
   const response = (json) => ({ ok: true, json: async () => json });
@@ -83,11 +131,14 @@ test('public fixture preflight exercises actual ordered-slot importer and refuse
       if (request.startsWith('/v2/soccer/team/')) return response(teams[request.split('/').at(-1)]);
       if (request.endsWith('/boosts')) return response(invalidBoost ? {} : { boosts: [] });
       if (request.endsWith('/cooldown')) return response({});
-      if (request.endsWith('/days-boosted')) return response({ days_boosted: 1, boost_effectiveness: 31 });
+      if (request.endsWith('/days-boosted')) return response(unknownEffectiveness ? {} : { days_boosted: 1, boost_effectiveness: 31 });
       throw new Error(`unexpected request ${request}`);
     };
     await verifyPublicFixture(catalog, { league_round: 1 });
     assert.equal(requests.filter((p) => p.startsWith('/v2/soccer/team/')).length, 2);
+    unknownEffectiveness = true;
+    await verifyPublicFixture(catalog, { league_round: 1 }); // known-empty boosts still allow baseline, item advice withheld
+    unknownEffectiveness = false;
     invalidBoost = true;
     await assert.rejects(verifyPublicFixture(catalog, { league_round: 1 }), /Malformed team boost response/);
     invalidBoost = false;

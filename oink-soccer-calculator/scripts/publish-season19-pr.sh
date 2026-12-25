@@ -7,7 +7,7 @@ set -euo pipefail
 branch=chore/s19-verified-catalog
 catalog=oink-soccer-calculator/public/data/playable-assets.s19.json
 manifest=oink-soccer-calculator/public/data/playable-catalog-manifest.json
-site=https://twirtle2.github.io/Oink-Soccer-Calculator/data
+wasm=oink-soccer-calculator/public/engine/oink-engine.wasm
 expected_base="$GITHUB_SHA"
 verification_id="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 pr="${S19_PR:-}"
@@ -60,7 +60,11 @@ if [[ -n "$pr" ]]; then
     sleep 10
   done
   [[ "$run" =~ ^[0-9]+$ ]]
-  gh run watch "$run" --repo "$GITHUB_REPOSITORY" --exit-status --interval 10
+  if ! gh run watch "$run" --repo "$GITHUB_REPOSITORY" --exit-status --interval 10; then
+    echo "Exact-head hosted verification failed; no merge attempted." >&2
+    exit 1
+  fi
+  [[ "$(gh run view "$run" --repo "$GITHUB_REPOSITORY" --json conclusion --jq .conclusion)" == success ]]
   match_pr
   # Normal merge, respecting branch protections. Never --admin, direct push,
   # or bypass mandatory human/check requirements.
@@ -82,17 +86,24 @@ else
   [[ "$(remote_main)" == "$published" ]]
   check_bytes "$published"
 fi
-# Validate actual served data (not merely a successful workflow status).
+# Compare the exact committed source's WASM and generated data to the
+# committed Pages root marker, then read every served index/asset hash.
+proof_dir=$(mktemp -d)
+trap 'rm -rf "$proof_dir"' EXIT
+expected_wasm_sha="$(git show "$published:$wasm" | sha256sum | cut -d' ' -f1)"
+activation_proof="$(node oink-soccer-calculator/scripts/check-season19-deploy.mjs "$published")"
+activation_sha="$(jq -er .activation <<<"$activation_proof")"
 served() {
-  local nonce manifest_sha catalog_sha
-  nonce="$verification_id-$(date +%s)"
-  manifest_sha="$(curl -fsS --max-time 20 "$site/playable-catalog-manifest.json?verify=$nonce" | sha256sum | cut -d' ' -f1)" || return 1
-  [[ "$manifest_sha" == "$EXPECTED_MANIFEST_SHA" ]] || return 1
-  catalog_sha="$(curl -fsS --max-time 45 "$site/playable-assets.s19.json?verify=$nonce" | sha256sum | cut -d' ' -f1)" || return 1
-  [[ "$catalog_sha" == "$EXPECTED_CATALOG_SHA" ]]
+  [[ "$(remote_main)" == "$published" ]] || return 1
+  git fetch --no-tags origin refs/heads/gh-pages || return 1
+  local page_commit
+  page_commit="$(git rev-parse FETCH_HEAD)" || return 1
+  git show "$page_commit:release-proof.json" > "$proof_dir/release-proof.json" || return 1
+  node oink-soccer-calculator/scripts/pages-release-proof.mjs verify "$proof_dir/release-proof.json" \
+    "$published" "$expected_wasm_sha" "$EXPECTED_MANIFEST_SHA" "$EXPECTED_CATALOG_SHA" "$activation_sha"
 }
 if served; then
-  echo "Verified Season 19 catalog already served; no deployment needed."
+  echo "Verified exact Season 19 release already served; no deployment needed."
   exit 0
 fi
 [[ "$(remote_main)" == "$published" ]]
@@ -101,7 +112,7 @@ fi
 gh workflow run deploy-pages.yml --repo "$GITHUB_REPOSITORY" --ref main -f expected_sha="$published"
 for _ in {1..45}; do
   if served; then
-    echo "Verified published S19 catalog and manifest bytes on production."
+    echo "Verified exact Season 19 build and data bytes on production."
     exit 0
   fi
   sleep 15

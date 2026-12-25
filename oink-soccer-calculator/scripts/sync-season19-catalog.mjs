@@ -10,7 +10,7 @@ import { validateS19Catalog } from '../src/lib/season19Data.js';
 import { fetchLeagueTeamsIndex, fetchLeagueRoundFixtures, fetchTeamLineup, fetchTeamBoostState } from '../src/lib/lostPigsTeamImport.js';
 import { stepSetupFromModel } from '../src/lib/stepReadiness.js';
 import { resolveFixtureSides } from '../src/lib/simulationReadiness.js';
-import { getKnownFixtureBoostState } from '../src/lib/fixtureBoosts.js';
+import { getKnownFixtureBoostState, knownItemEffectiveness } from '../src/lib/fixtureBoosts.js';
 
 export const OFFICIAL_REPO = 'https://github.com/stein-f/oink-soccer-common';
 export const PINNED_V2_TREE = '7c302bf0970fdfa5ede8c0a2574409e324379b77';
@@ -37,6 +37,42 @@ export function committedFile(root, file, optional = false) {
     throw new Error(`Missing or invalid official committed file: ${file}`);
   }
   return git(root, ['show', `HEAD:${file}`], true);
+}
+
+// Select the newest first-parent commit that actually changed one of the
+// allocation inputs, not an unrelated HEAD timestamp. The checkout may be
+// shallow: prove the candidate has a real relevant diff, deepen from the
+// immutable inspected HEAD only when needed, and stop rather than guessing.
+export function stableAllocationEvidence(root, expectedTree = PINNED_V2_TREE) {
+  const sourcePaths = ['cmd/allocation/config.json', ...Object.values(S19_SOURCE_FILES), 'v2'];
+  const head = git(root, ['rev-parse', 'HEAD']).trim();
+  if (!/^[a-f0-9]{40}$/.test(head)) throw new Error('Invalid current official revision.');
+  let ref = null;
+  for (const deepen of [0, 32, 64, 128]) {
+    if (deepen) execFileSync('git', ['fetch', '--no-tags', `--deepen=${deepen}`, '--filter=blob:none', 'origin', head], {
+      cwd: root, stdio: 'inherit', timeout: 120000,
+    });
+    const candidate = git(root, ['log', '--first-parent', '-1', '--format=%H', head, '--', ...sourcePaths]).trim();
+    if (!/^[a-f0-9]{40}$/.test(candidate)) throw new Error('No official allocation evidence commit.');
+    const [, parent] = git(root, ['rev-list', '--parents', '-n', '1', candidate]).trim().split(/\s+/);
+    if (!parent && git(root, ['rev-parse', '--is-shallow-repository']).trim() === 'true') continue;
+    const relevantDiff = parent
+      ? git(root, ['diff', '--name-only', parent, candidate, '--', ...sourcePaths]).trim()
+      : git(root, ['diff-tree', '--root', '-r', '--no-commit-id', '--name-only', candidate, '--', ...sourcePaths]).trim();
+    if (!relevantDiff) throw new Error('Unable to prove a relevant official allocation commit.');
+    ref = candidate;
+    break;
+  }
+  if (!ref) throw new Error('Official allocation evidence lies beyond bounded history; no catalog published.');
+  // All exact blobs/tree at the chosen official evidence commit must match
+  // the inspected latest official checkout. Its engine tree remains pinned.
+  for (const sourcePath of sourcePaths) {
+    const latestObject = git(root, ['rev-parse', `${head}:${sourcePath}`]).trim();
+    const evidenceObject = git(root, ['rev-parse', `${ref}:${sourcePath}`]).trim();
+    if (latestObject !== evidenceObject) throw new Error(`Official allocation evidence does not match current source: ${sourcePath}`);
+    if (sourcePath === 'v2' && latestObject !== expectedTree) throw new Error('Official allocator tree changed; review and re-pin.');
+  }
+  return { sourceRef: ref, generatedAt: git(root, ['show', '-s', '--format=%cI', ref]).trim() };
 }
 
 export function s19Readiness(config, counter, currentManifest, hasFiles) {
@@ -154,7 +190,8 @@ export async function verifyPublicFixture(catalog, counter, api = {
   if (boosts.some((state) => !getKnownFixtureBoostState(state, Date.parse(fixture.game_time)))) {
     throw new Error('Public S19 fixture boost provenance could not be verified.');
   }
-  console.log('Verified a public S19 fixture: both five-slot lineups, attributes, tactics, roles and boost provenance.');
+  const efficacyCount = boosts.filter((state) => knownItemEffectiveness(state) !== null).length;
+  console.log(`Verified a public S19 fixture: both five-slot lineups, attributes, tactics, roles and baseline boost provenance. Known personalized item efficacy: ${efficacyCount}/2 teams; unknown efficacy withholds item advice.`);
 }
 
 async function fetchCounter() {
@@ -203,8 +240,7 @@ export async function syncSeason19({ commonRoot, projectRoot, check }) {
   }
   const dataset = committedFile(commonRoot, S19_SOURCE_FILES.dataset);
   if (sha(dataset) !== PINNED_DATASET_SHA256) throw new Error('Official FC27 data changed; review pin.');
-  const sourceRef = git(commonRoot, ['rev-parse', 'HEAD']).trim();
-  const generatedAt = git(commonRoot, ['show', '-s', '--format=%cI', 'HEAD']).trim();
+  const { sourceRef, generatedAt } = stableAllocationEvidence(commonRoot);
   const args = { projectRoot, sourceRef, round: readiness.round, dataset, assets, assignments };
   const exported = exportPinned(args);
   const files = buildVerifiedFiles({ ...args, generatedAt, exported });
