@@ -12,8 +12,9 @@ export function indexOwnResults(results) {
   return indexed;
 }
 
-export function fixtureProjection(results, ownIndex, fixtureId, own, boostKey = '', effectiveness = 100) {
-  const exact = Math.max(0, Math.min(100, Number(effectiveness) || 0));
+export function fixtureProjection(results, ownIndex, fixtureId, own, boostKey = '', effectiveness) {
+  if (boostKey && (!Number.isFinite(effectiveness) || effectiveness < 0 || effectiveness > 100)) return null;
+  const exact = boostKey ? effectiveness : 0;
   const key = boostKey ? `${boostKey}:${exact}` : 'baseline';
   const fallback = boostKey ? `${boostKey}:${Math.floor(exact / 25) * 25}` : 'baseline';
   const leagueRows = Array.isArray(results[fixtureId]) ? results[fixtureId] : results[fixtureId]?.results;

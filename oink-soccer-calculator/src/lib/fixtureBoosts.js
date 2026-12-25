@@ -29,3 +29,17 @@ export function getKnownFixtureBoostState(state, fixtureTime) {
   if (state.boosts.some(entry => readTime(entry, ['expires', 'expires_at', 'expiresAt', 'ends_at', 'endsAt', 'end_time', 'endTime', 'active_until', 'activeUntil']) === null)) return null;
   return getFixtureBoostState(state, fixtureTime, null);
 }
+
+/** Actual item effectiveness belongs to this team's verified live snapshot.
+ * A known no-active-boost baseline can still have unknown new-item efficacy. */
+export function knownItemEffectiveness(state) {
+  if (state?.source !== 'live' || state.fetchError || !Array.isArray(state.boosts) || !Number.isFinite(state.effectivenessPct) || state.effectivenessPct < 0 || state.effectivenessPct > 100) return null;
+  return state.effectivenessPct;
+}
+
+/** Include exact observed effectiveness and lower decay buckets only. Never
+ * create personalized item scenarios from a different team's state. */
+export function teamItemEffectivenessLevels(seasonBoosts, teamId) {
+  const exact = knownItemEffectiveness(seasonBoosts?.[teamId]);
+  return exact === null ? [] : [...new Set([0, 25, 50, 75, 100].filter(level => level <= exact).concat(exact))];
+}

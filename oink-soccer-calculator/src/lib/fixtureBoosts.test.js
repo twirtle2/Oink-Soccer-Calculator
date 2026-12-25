@@ -25,3 +25,22 @@ test('S19 forecast distinguishes confirmed empty, failed/manual and uncertain ac
   assert.equal(getKnownFixtureBoostState({ source: 'live', boosts: [{}], effectivenessPct: 100 }, at), null);
   assert.deepEqual(getKnownFixtureBoostState({ source: 'live', boosts: [{ expires: '2026-07-01T00:00:00Z' }], effectivenessPct: 100 }, at).boosts, []);
 });
+
+test('personalized item levels come from each exact owned team with no default effectiveness', async () => {
+  const { knownItemEffectiveness, teamItemEffectivenessLevels } = await import('./fixtureBoosts.js');
+  const boosts = {
+    first: { source: 'live', boosts: [], effectivenessPct: 96 },
+    second: { source: 'live', boosts: [], effectivenessPct: 31 },
+    unknown: { source: 'live', boosts: [], effectivenessPct: null },
+    failed: { source: 'manual-fallback', boosts: [], effectivenessPct: 100 },
+    exhausted: { source: 'live', boosts: [], effectivenessPct: 0 },
+  };
+  assert.deepEqual(teamItemEffectivenessLevels(boosts, 'first'), [0, 25, 50, 75, 96]);
+  assert.deepEqual(teamItemEffectivenessLevels(boosts, 'second'), [0, 25, 31]);
+  assert.deepEqual(teamItemEffectivenessLevels(boosts, 'exhausted'), [0]);
+  assert.equal(knownItemEffectiveness(boosts.exhausted), 0);
+  for (const id of ['unknown', 'failed', 'missing']) {
+    assert.deepEqual(teamItemEffectivenessLevels(boosts, id), []);
+    assert.equal(knownItemEffectiveness(boosts[id]), null);
+  }
+});

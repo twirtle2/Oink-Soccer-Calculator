@@ -7,7 +7,7 @@ import { engineBoosts, engineLineup, makeStepRequest, stepSimulationFingerprint,
 import { buildStepCandidates, rankStepCandidates, makeStepPoolRunner, stepEligibleRoles, STEP_SEARCH_VERSION } from './lib/stepOptimizer.js';
 import { stepCatalogReady, stepContext, stepRoster, stepSetupFromModel, STEP_NOT_READY } from './lib/stepReadiness.js';
 import { selectMatchupDisplay } from './lib/simulationDisplay.js';
-import { getFixtureBoostState, getKnownFixtureBoostState } from './lib/fixtureBoosts.js';
+import { getKnownFixtureBoostState, knownItemEffectiveness, teamItemEffectivenessLevels } from './lib/fixtureBoosts.js';
 import { createSimulationPool } from './lib/simulationPool.js';
 import React, { Component, useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { Plus, Trash2, Users, Zap, Activity, Pencil, Save, RotateCcw, Loader2, Bandage, X, TrendingUp, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, RefreshCw, Info } from 'lucide-react';
@@ -385,7 +385,7 @@ const getBoostEffectivenessForPlannedUse = (baseEffectivenessPct, plannedBoosted
   const parsedBase = baseEffectivenessPct === null || baseEffectivenessPct === undefined
     ? Number.NaN
     : Number(baseEffectivenessPct);
-  const base = Number.isFinite(parsedBase) ? parsedBase : 100;
+  const base = parsedBase; // callers must provide verified current effectiveness
   const decay = Math.max(DR_MIN, Math.pow(DR_DECAY, Math.max(0, Number(plannedBoostedDays) || 0)));
   return Math.max(0, Math.min(100, base * decay));
 };
@@ -483,9 +483,6 @@ const getActiveBoostWindows = (teamBoostState, now = Date.now()) => {
     .filter(Boolean);
 };
 
-const getBoostStateForFixture = (state, fixture) => (
-  getFixtureBoostState(state, getFixtureTimeValue(fixture), TEAM_BOOST_STATE_EMPTY)
-);
 
 const getFixtureActiveBoost = (fixture, activeBoostWindows) => {
   if (!fixture || activeBoostWindows.length === 0) return null;
@@ -1592,15 +1589,14 @@ export default function OinkSoccerCalc() {
       const myHome = mine.has(fixture.home_team_id);
       if (myHome === mine.has(fixture.away_team_id)) return [baseline];
       const ownBoosts = (myHome ? home : away).item_boosts;
-      const exactEffectiveness = Math.max(0, Math.min(100, Number(myBoostState.effectivenessPct ?? 100)));
-      const levels = [...new Set([0, 25, 50, 75, 100, exactEffectiveness])];
+      const ownId = myHome ? fixture.home_team_id : fixture.away_team_id;
+      const levels = teamItemEffectivenessLevels(seasonBoosts, ownId);
       const scenarios = [{ key: 'baseline', boosts: ownBoosts }, ...itemDefs.flatMap((item) => levels.map((effectivenessPct) => ({ key: `${item.boostKey}:${effectivenessPct}`, boosts: engineBoosts(createPlannedItemBoostState({ boostKey: item.boostKey, effectivenessPct }), DR_DECAY, DR_MIN) })))];
       const jobs = [];
       for (let index = 0; index < scenarios.length; index += 10) {
         jobs.push({ key: `own:${id}:${index}`, request: makeStepRequest({ ...simulationContext, fixtureIdentity, home, away, myHome, trials: 1000, seed: 1729, scenarios: scenarios.slice(index, index + 10) }) });
       }
       if (firstOwned.has(id)) {
-        const ownId = myHome ? fixture.home_team_id : fixture.away_team_id;
         const model = ownedTeamModels[ownId]?.players?.length >= 5 ? ownedTeamModels[ownId] : seasonTeams[ownId];
         const setup = stepSetupFromModel(model, verifiedCatalog);
         if (!setup) return [...jobs, baseline];
@@ -1620,14 +1616,14 @@ export default function OinkSoccerCalc() {
       }
       return [...jobs, baseline];
     });
-  }, [seasonPredictionLoading, seasonFixtures, teamSeasonFixtures, seasonTeams, ownedTeamModels, seasonBoosts, detectedMyTeamIds, heldItems, myBoostState.effectivenessPct, mySquad, simulationContext, stepReady, verifiedCatalog]);
+  }, [seasonPredictionLoading, seasonFixtures, teamSeasonFixtures, seasonTeams, ownedTeamModels, seasonBoosts, detectedMyTeamIds, heldItems, mySquad, simulationContext, stepReady, verifiedCatalog]);
   const seasonEngineFingerprint = JSON.stringify(seasonEngineJobs.map(job => [job.key, stepSimulationFingerprint(job.request)]));
   const seasonEngineJobEntries = useMemo(() => (
     seasonEngineJobs.map((job) => ({ ...job, cacheKey: JSON.stringify({ key: job.key, fingerprint: stepSimulationFingerprint(job.request) }) }))
   ), [seasonEngineJobs]);
   const seasonCacheRef = useRef(null);
   if (!seasonCacheRef.current) seasonCacheRef.current = createSimulationCache(128, {
-    storage: getSimulationSessionStorage(), storageKey: 'oink-s19-season-step-v2',
+    storage: getSimulationSessionStorage(), storageKey: 'oink-s19-season-step-v3',
   });
   const seasonPoolRef = useRef(null);
   const completedSeasonFingerprint = useRef('');
@@ -1679,7 +1675,7 @@ export default function OinkSoccerCalc() {
   }, [activeTab, seasonEngineFingerprint, seasonEngineJobEntries, seasonEngineJobs]);
   const seasonEngineResults = useMemo(() => seasonEngine.fingerprint === seasonEngineFingerprint ? seasonEngine.results : {}, [seasonEngine, seasonEngineFingerprint]);
   const ownSimulationIndex = useMemo(() => indexOwnResults(seasonEngineResults), [seasonEngineResults]);
-  const simulatedFixture = useCallback((fixture, own, boostKey = '', effectiveness = 100) => fixtureProjection(seasonEngineResults, ownSimulationIndex, String(fixture.game_key), own, boostKey, effectiveness), [seasonEngineResults, ownSimulationIndex]);
+  const simulatedFixture = useCallback((fixture, own, boostKey = '', effectiveness) => fixtureProjection(seasonEngineResults, ownSimulationIndex, String(fixture.game_key), own, boostKey, effectiveness), [seasonEngineResults, ownSimulationIndex]);
 
   const fixtureWinChances = useMemo(() => {
     const ids = new Set(detectedMyTeamIds);
@@ -1694,7 +1690,7 @@ export default function OinkSoccerCalc() {
 
   const matchupPoolRef = useRef(null);
   const matchupCacheRef = useRef(null);
-  if (!matchupCacheRef.current) matchupCacheRef.current = createSimulationCache(16, { storage: getSimulationSessionStorage(), storageKey: 'oink-s19-matchup-step-v2' });
+  if (!matchupCacheRef.current) matchupCacheRef.current = createSimulationCache(16, { storage: getSimulationSessionStorage(), storageKey: 'oink-s19-matchup-step-v3' });
   const [engineSimulation, setEngineSimulation] = useState({ status: 'idle', fingerprint: '', results: [], error: '' });
 
   const engineRequest = useMemo(() => {
@@ -1706,12 +1702,12 @@ export default function OinkSoccerCalc() {
     const myLineup = engineLineup(myPlayers, formation, tactics, myBoosts);
     const opponentLineup = engineLineup(opponentSetup.lineup, opponentSetup.formation, opponentSetup.tactics, opponentBoosts);
     const myHome = selectedSides.myHome;
-    const effectiveness = myBoostState.source === 'live' && myBoostState.effectivenessPct != null && Number.isFinite(Number(myBoostState.effectivenessPct)) ? Number(myBoostState.effectivenessPct) : 100;
-    const scenarios = [{ key: 'baseline', boosts: myBoosts }, ...getHeldPerformanceItems(heldItems).map((item) => ({
+    const effectiveness = knownItemEffectiveness(mySimulationBoostContext);
+    const scenarios = [{ key: 'baseline', boosts: myBoosts }, ...(effectiveness === null ? [] : getHeldPerformanceItems(heldItems)).map((item) => ({
       key: item.boostKey, boosts: engineBoosts(createPlannedItemBoostState({ boostKey: item.boostKey, effectivenessPct: effectiveness }), DR_DECAY, DR_MIN),
     }))];
     return makeStepRequest({ ...simulationContext, fixtureIdentity: selectedSides, home: myHome ? myLineup : opponentLineup, away: myHome ? opponentLineup : myLineup, myHome, trials: 5000, seed: 424242, scenarios });
-  }, [setupReady, selectedFixture, effectiveMyTeam, opponentTeam, importingTeamUrl, autoAnalyzing, topSuggestion, simulationContext, opponentSetup, mySimulationBoostContext, oppBoostContext, selectedSides, myBoostState, heldItems]);
+  }, [setupReady, selectedFixture, effectiveMyTeam, opponentTeam, importingTeamUrl, autoAnalyzing, topSuggestion, simulationContext, opponentSetup, mySimulationBoostContext, oppBoostContext, selectedSides, heldItems]);
   const engineFingerprint = engineRequest ? stepSimulationFingerprint(engineRequest) : '';
   const runEngineSimulation = useCallback((useCache = false) => {
     if (!engineRequest) return;
@@ -1786,8 +1782,9 @@ export default function OinkSoccerCalc() {
       const name = isHome ? fixture.away_team_name : fixture.home_team_name;
       const base = simulatedFixture(fixture, true);
       if (!base) return { fixture, name, unavailable: true };
-      const effectiveness = myBoostState.source === 'live' && myBoostState.effectivenessPct != null ? myBoostState.effectivenessPct : 100;
-      const items = getHeldPerformanceItems(heldItems).flatMap((item) => {
+      const ownId = isHome ? fixture.home_team_id : fixture.away_team_id;
+      const effectiveness = knownItemEffectiveness(seasonBoosts[ownId]);
+      const items = (effectiveness === null ? [] : getHeldPerformanceItems(heldItems)).flatMap((item) => {
         const projection = simulatedFixture(fixture, true, item.boostKey, effectiveness);
         return projection ? [{ label: item.label, projection }] : [];
       });
@@ -1799,7 +1796,7 @@ export default function OinkSoccerCalc() {
       const swap = best && (3 * best.projection.win + best.projection.draw) > (3 * base.win + base.draw) ? best : null;
       return { fixture, opponentId, name, base, items, swap, history: seasonItemHistory?.find((entry) => entry.team_id === opponentId), rank: leagueTeams.find((team) => team.teamId === opponentId)?.currentRank };
     });
-  }, [currentTime, detectedMyTeamIds, heldItems, leagueTeams, myBoostState, seasonFixtures, seasonItemHistory, teamSeasonFixtures, simulatedFixture, seasonEngineJobs, seasonEngineResults]);
+  }, [currentTime, detectedMyTeamIds, heldItems, leagueTeams, seasonBoosts, seasonFixtures, seasonItemHistory, teamSeasonFixtures, simulatedFixture, seasonEngineJobs, seasonEngineResults]);
 
   const seasonForecast = useMemo(() => {
     const loadedSeasonTeamCount = Object.keys(seasonTeams).length;
@@ -1977,13 +1974,13 @@ export default function OinkSoccerCalc() {
         !fixture.game_result
         && !fixture.cup_bye
         && !hasFixtureStarted(fixture, currentTime)
-        && (fixture.home_team_id === primaryTeamId || fixture.away_team_id === primaryTeamId)
+        && resolveFixtureSides(fixture, detectedMyTeamIds)?.myTeamId === String(primaryTeamId)
       )),
     );
 
-    const baseStats = { boostKey: '', effectivenessPct: 100 };
-    const liveEffectiveness = myBoostState?.source === 'live' && myBoostState.effectivenessPct != null ? Number(myBoostState.effectivenessPct) : Number.NaN;
-    const baseEffectivenessPct = Number.isFinite(liveEffectiveness) ? liveEffectiveness : 100;
+    const baseStats = { boostKey: '' };
+    const baseEffectivenessPct = knownItemEffectiveness(seasonBoosts[primaryTeamId]);
+    if (baseEffectivenessPct === null) return [];
     const boostCounts = Object.fromEntries(heldPerformanceItems.map((item) => [item.boostKey, item.count]));
     const selectedWindows = [];
     const currentTeamMetaById = new Map(leagueTeams.map((team) => [team.teamId, team]));
@@ -2502,7 +2499,7 @@ export default function OinkSoccerCalc() {
         placementGain,
       }))
       .slice(0, 10);
-  }, [currentTime, detectedMyTeamIds, heldItems, itemCooldownEndTime, leagueTeams, myBoostState, effectiveMyTeam, myTeamIdForBoosts, primaryOwnedTeamModel, seasonFixtures, seasonTeams, teamSeasonFixtures, simulatedFixture, seasonEngine.status, seasonEngine.fingerprint, seasonEngineFingerprint, seasonEngineResults]);
+  }, [currentTime, detectedMyTeamIds, heldItems, itemCooldownEndTime, leagueTeams, seasonBoosts, effectiveMyTeam, myTeamIdForBoosts, primaryOwnedTeamModel, seasonFixtures, seasonTeams, teamSeasonFixtures, simulatedFixture, seasonEngine.status, seasonEngine.fingerprint, seasonEngineFingerprint, seasonEngineResults]);
 
   const plannedItemsByFixture = useMemo(() => {
     const planned = {};
@@ -2871,7 +2868,7 @@ export default function OinkSoccerCalc() {
                         <div className="min-w-0">
                           <div className="font-semibold text-[#e8edf5]">{item.label}</div>
                           <div className="text-[#9aa5bb]">
-                            {formatNumber(item.effectivenessPct ?? 100)}% effectiveness
+                            {item.effectivenessPct == null ? 'Effectiveness unavailable' : `${formatNumber(item.effectivenessPct)}% effectiveness`}
                           </div>
                         </div>
                       </div>
@@ -2992,7 +2989,7 @@ export default function OinkSoccerCalc() {
                   <div className="mt-2 text-sm text-[#9aa5bb]">Choose a fixture from Upcoming to calculate the best setup.</div>
                 )}
                 {importedOpponentTeamId && oppBoostState.fetchError && <p className="mt-2 text-xs text-[#ffcf66]">Opponent boost check failed. Refresh before forecasting.</p>}
-                {importedOpponentTeamId && oppBoostContext && selectedFixture && <p className="mt-2 text-xs text-[#aebbd0]">Opponent: {oppBoostState.boosts.length} active boost(s), {formatNumber(oppBoostState.effectivenessPct)}% current effectiveness; {oppBoostContext.boosts.length} confirmed to cover this fixture. Forecasts require known boost windows.</p>}
+                {importedOpponentTeamId && oppBoostContext && selectedFixture && <p className="mt-2 text-xs text-[#aebbd0]">Opponent: {oppBoostState.boosts.length} active boost(s), {oppBoostState.effectivenessPct == null ? 'effectiveness unavailable' : `${formatNumber(oppBoostState.effectivenessPct)}% current effectiveness`}; {oppBoostContext.boosts.length} confirmed to cover this fixture. Forecasts require known boost windows.</p>}
                 {selectedFixture && !selectedFixture.game_result && <div className="mt-3 border-t border-[#253040] pt-3 text-xs text-[#c7d0df]">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="font-semibold text-[#e8edf5]">Game engine simulations</div>
@@ -3009,7 +3006,7 @@ export default function OinkSoccerCalc() {
                     const item = getHeldPerformanceItems(heldItems).find((entry) => entry.boostKey === result.key);
                     return <div key={result.key} className="mt-2 rounded-md bg-[#111620] p-2.5"><div className="font-semibold text-[#e8edf5]">{index === 0 ? 'Current boost state' : item?.label || result.key}</div><div className="mt-1">Win {formatNumber(win)}% · Draw {formatNumber(draw)}% · Win or draw {formatNumber(point)}%{index > 0 ? ` (${point >= basePoint ? '+' : ''}${formatNumber(point - basePoint)} percentage points)` : ''}</div></div>;
                   })}
-                  {currentEngineSimulation.status === 'done' && <p className="mt-2 text-[#aebbd0]">A 5,000-match sample has up to about 1.4 percentage points of sampling uncertainty; results vary with the seed. Future lineup changes, unknown boosts and item expiry are not predicted; effectiveness is based on current data (100% assumed if unavailable).</p>}
+                  {currentEngineSimulation.status === 'done' && <p className="mt-2 text-[#aebbd0]">A 5,000-match sample has up to about 1.4 percentage points of sampling uncertainty; results vary with the seed. Future lineup changes, unknown boosts and item expiry are not predicted; item comparisons are shown only with verified current effectiveness.</p>}
                 </div>}
               </div>
 
@@ -3085,11 +3082,10 @@ export default function OinkSoccerCalc() {
                     const name = isHome ? fixture.away_team_name : fixture.home_team_name;
                     const state = seasonBoosts[opponentId];
                     const active = state?.boosts || [];
-                    const covered = getBoostStateForFixture(state, fixture).boosts || [];
-                    const uncertain = active.length - covered.length > 0 && active.some((entry) => !readTimeField(entry, ['expires', 'expires_at', 'expiresAt', 'ends_at', 'endsAt', 'end_time', 'endTime', 'active_until', 'activeUntil']));
-                    return <div key={fixture.game_key} className="mt-2">{name} · {formatFixtureTime(fixture.game_time)}: {state?.source !== 'live' ? 'Boost check unavailable; assumed unboosted.' : `${active.length} active boost${active.length === 1 ? '' : 's'}${active.length ? ` (${active.map((entry) => getLiveBoostItemDefinition(entry)?.label || getBoostEntry(entry).boost_type || 'Unknown item').join(', ')})` : ''}, ${formatNumber(state.effectivenessPct)}% effectiveness; ${covered.length} confirmed to cover this fixture.${uncertain ? ' Some expiry times are unknown and excluded.' : ''}`}</div>;
+                    const covered = getKnownFixtureBoostState(state, getFixtureTimeValue(fixture));
+                    return <div key={fixture.game_key} className="mt-2">{name} · {formatFixtureTime(fixture.game_time)}: {!covered ? 'Boost check unavailable; fixture projection withheld.' : `${active.length} active boost${active.length === 1 ? '' : 's'}${active.length ? ` (${active.map((entry) => getLiveBoostItemDefinition(entry)?.label || getBoostEntry(entry).boost_type || 'Unknown item').join(', ')})` : ''}, ${knownItemEffectiveness(state) === null ? 'effectiveness unavailable' : `${formatNumber(state.effectivenessPct)}% effectiveness`}; ${covered.boosts.length} confirmed to cover this fixture.`}</div>;
                   })}
-                  {Object.values(seasonBoosts).some((state) => state.source !== 'live') && <div className="mt-2 text-[#ffcf66]">Some team boost checks failed; those teams are assumed unboosted in projections.</div>}
+                  {Object.values(seasonBoosts).some((state) => state.source !== 'live') && <div className="mt-2 text-[#ffcf66]">Some team boost checks failed; affected fixtures have no projection.</div>}
                 </div>
               )}
               {seasonDecisionContext.mine && (
@@ -3202,7 +3198,9 @@ export default function OinkSoccerCalc() {
                       ? 'No performance boosts detected in the connected wallet. Sync wallet assets, then check again.'
                       : seasonEngine.error || seasonForecast.rows.some((row) => row.unavailable > 0)
                         ? 'Item planning needs all league fixture simulations. Check the season error and unavailable lineups.'
-                        : 'No efficient held performance item window found after cooldown and coverage checks.'}
+                        : knownItemEffectiveness(seasonBoosts[myTeamIdForBoosts || detectedMyTeamIds[0]]) === null
+                          ? 'Current item effectiveness is unavailable; item recommendations are withheld.'
+                          : 'No efficient held performance item window found after cooldown and coverage checks.'}
                   </div>
                 )}
                 {!seasonPredictionLoading && itemSuggestions.map((item) => (
