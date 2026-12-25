@@ -1,3 +1,4 @@
+import { projectModelAtKickoff, readTacticEvidence, hypotheticalTactics } from './fixtureEvidence.js';
 import { validateStepSetup, STEP_ENGINE_VERSION } from './stepOptimizer.js';
 
 export const STEP_NOT_READY = 'Season 19 forecasts are unavailable until the official player assignments are verified.';
@@ -21,10 +22,18 @@ export function stepRoster(catalog, livePlayers = [], walletPlayers = []) {
   }
   return [...players.values()];
 }
-export function stepSetupFromModel(model, catalog) {
+export function stepSetupFromModel(model, catalog, kickoff) {
+  const evidence = stepOpponentEvidence(model, catalog, kickoff);
+  return evidence?.complete ? evidence.variants[0]?.setup ?? null : null;
+}
+export function stepOpponentEvidence(model, catalog, kickoff) {
   if (!catalog || model?.isDefaultLineup || model?.players?.length !== 5 || !model.players.every((player, index) => player.slotNumber === index + 1 && playerInGeneration(player, catalog))) return null;
+  const projected = projectModelAtKickoff(model, kickoff);
+  const data = readTacticEvidence(projected.tactics, projected.players);
   try {
-    return validateStepSetup({ formation: model.formationKey, lineup: model.players,
-      tactics: { press: 'medium', tempo: 'normal', lineHeight: 'normal', ...model.tactics, setPieceTaker: String(model.tactics?.setPieceTaker ?? '') } }, catalog.catalogGeneration);
+    const variants = hypotheticalTactics(data, projected.players).map(({ key, tactics }) => ({
+      key, setup: validateStepSetup({ formation: projected.formationKey, lineup: projected.players, tactics }, catalog.catalogGeneration),
+    }));
+    return variants.length ? { ...data, variants } : null;
   } catch { return null; }
 }

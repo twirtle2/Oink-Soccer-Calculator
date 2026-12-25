@@ -200,8 +200,18 @@ const mapInjuryDetails = (assetInjury) => {
   };
 };
 
-const mapTeamTactics = (tactics) => {
+const mapTeamTactics = (tactics, season19 = false) => {
   if (!tactics || typeof tactics !== 'object') return null;
+  if (season19) {
+    const result = {};
+    for (const [key, aliases] of Object.entries({ press: ['Press', 'press'], tempo: ['Tempo', 'tempo'], lineHeight: ['LineHeight', 'lineHeight'], setPieceTaker: ['SetPieceTaker', 'setPieceTaker'] })) {
+      const name = aliases.find(alias => Object.hasOwn(tactics, alias));
+      if (name === undefined || tactics[name] == null) continue; // absence is not confirmed neutral or auto
+      const value = tactics[name];
+      result[key] = key === 'setPieceTaker' ? String(value).trim() : String(value).trim().toLowerCase();
+    }
+    return result;
+  }
   return {
     press: String(tactics.Press ?? tactics.press ?? 'medium').toLowerCase(),
     tempo: String(tactics.Tempo ?? tactics.tempo ?? 'normal').toLowerCase(),
@@ -212,6 +222,7 @@ const mapTeamTactics = (tactics) => {
 
 export const normalizeSetPieceTaker = (tactics, players) => {
   if (!tactics) return tactics;
+  if (!Object.hasOwn(tactics, 'setPieceTaker')) return tactics;
   if (!tactics.setPieceTaker) return { ...tactics, setPieceTaker: '' };
 
   const rawReference = String(tactics.setPieceTaker).trim();
@@ -337,7 +348,7 @@ const mapTeamPayloadToPlayers = (teamId, payload, { season, catalog } = {}) => {
       ? createDefaultLineupPlayers(teamId, formationKey)
       : players;
   const isDefaultLineup = lineupPlayers.length > 0 && lineupPlayers.every(isPlaceholderPlayer);
-  const tactics = normalizeSetPieceTaker(mapTeamTactics(payload?.team?.tactics), lineupPlayers);
+  const tactics = normalizeSetPieceTaker(mapTeamTactics(payload?.team?.tactics, season19), lineupPlayers);
 
   return {
     teamId,
