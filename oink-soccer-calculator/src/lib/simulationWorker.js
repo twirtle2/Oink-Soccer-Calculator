@@ -1,4 +1,13 @@
+import { makeStepRequest, STEP_ENGINE, STEP_ENGINE_COMMIT } from './engineSimulation.js';
 let ready;
+const runRequest = request => {
+  try {
+    const response = JSON.parse(globalThis.runOinkMatches(JSON.stringify(makeStepRequest(request))));
+    if (!response.error && (response.model !== STEP_ENGINE.model || response.engineVersion !== STEP_ENGINE.engineVersion || response.engineCommit !== STEP_ENGINE_COMMIT)) throw new Error('Simulation engine version mismatch. Refresh the calculator.');
+    return response;
+  }
+  catch (error) { return { error: error.message }; }
+};
 async function loadEngine(baseUrl) {
   if (!ready) ready = (async () => {
     await import(/* @vite-ignore */ `${baseUrl}engine/wasm_exec.js`);
@@ -18,14 +27,14 @@ self.onmessage = async (event) => {
     if (event.data.jobs) {
       const results = [];
       for (const job of event.data.jobs) {
-        const response = JSON.parse(globalThis.runOinkMatches(JSON.stringify(job.request)));
+        const response = runRequest(job.request);
         const completed = { key: job.key, results: response.results || [], error: response.error || '' };
         results.push(completed);
         self.postMessage({ progress: results.length, total: event.data.jobs.length, completed });
       }
       self.postMessage({ batchResults: results });
     } else {
-      const response = JSON.parse(globalThis.runOinkMatches(JSON.stringify(event.data.request)));
+      const response = runRequest(event.data.request);
       if (response.error) throw new Error(response.error);
       self.postMessage({ results: response.results });
     }

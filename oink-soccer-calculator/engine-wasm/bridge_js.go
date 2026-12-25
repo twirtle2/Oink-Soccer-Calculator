@@ -22,7 +22,7 @@ func main() {
 			b, _ := json.Marshal(map[string]string{"error": err.Error()})
 			return string(b)
 		}
-		b, _ := json.Marshal(map[string]interface{}{"results": result})
+		b, _ := json.Marshal(map[string]interface{}{"results": result, "model": "steps", "engineVersion": engineVersion, "engineCommit": engineCommit})
 		return string(b)
 	}))
 	select {}
