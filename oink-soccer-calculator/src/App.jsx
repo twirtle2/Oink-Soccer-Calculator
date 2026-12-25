@@ -1372,7 +1372,7 @@ export default function OinkSoccerCalc() {
   }, [mySquad, myTeam, opponentTeam, saveToDb]);
 
   const setupCacheRef = useRef(null);
-  if (!setupCacheRef.current) setupCacheRef.current = createSimulationCache(16, { storage: getSimulationSessionStorage(), storageKey: 'oink-s19-step-setup-v4' });
+  if (!setupCacheRef.current) setupCacheRef.current = createSimulationCache(16, { storage: getSimulationSessionStorage(), storageKey: 'oink-s19-step-setup-v5' });
   const opponentEvidence = useMemo(() => stepOpponentEvidence(opponentModel, verifiedCatalog, kickoff), [opponentModel, verifiedCatalog, kickoff]);
   const opponentSetup = opponentEvidence?.variants[0]?.setup ?? null;
   const opponentConditional = Boolean(opponentEvidence && !opponentEvidence.complete);
@@ -1404,7 +1404,7 @@ export default function OinkSoccerCalc() {
         if (!chosen) throw new Error('Current setup was not independently evaluated.');
         const row = chosen.summary;
         const results = { selected: { ...chosen.candidate, win: 100 * row.wins / row.trials, draw: 100 * row.draws / row.trials, loss: 100 * row.losses / row.trials, myxG: row.goalsFor / row.trials, oppxG: row.goalsAgainst / row.trials, trials: row.trials, expectedPoints: row.expectedPoints,
-          quality: chosen.quality, alternativeQuality: ranking.best?.quality, scenarioSummaries: chosen.scenarioSummaries, supported: Boolean(ranking.recommendation), conditional: opponentConditional } };
+          quality: chosen.quality, alternativeQuality: ranking.best?.quality, scenarioSummaries: chosen.scenarioSummaries?.map(entry => ({ ...entry, baselinePoints: ranking.baseline?.scenarioSummaries?.find(row => row.key === entry.key)?.summary?.expectedPoints })), supported: Boolean(ranking.recommendation), conditional: opponentConditional } };
         setupCacheRef.current.set(setupKey, results, { persist: true }); publishedSetupKey.current = setupKey;
         setAutoSuggestions(results); setAutoProgress(''); setAutoAnalyzing(false);
       } catch (error) { if (!signal.aborted) { setAutoError(error.message || 'Setup simulation failed.'); setAutoAnalyzing(false); } }
@@ -3553,7 +3553,7 @@ function BestSetupCard({ suggestion, liveSetup, analyzing, syncing = false, fall
           {suggestion.quality && <div className="mt-2 text-sm font-semibold text-[#e8edf5]">{formatNumber(suggestion.quality.chosenExpectedPoints, 2)} expected league points per match <span className="text-xs font-normal text-[#aebbd0]">(current: {formatNumber(suggestion.quality.baselineExpectedPoints, 2)})</span></div>}
           {suggestion.supported && suggestion.quality?.deltaInterval95 && <p className="mt-1 text-xs text-[#9af7cb]">Estimated gain +{formatNumber(suggestion.quality.deltaExpectedPoints, 2)} pts; approx. 95% sampling interval {formatNumber(suggestion.quality.deltaInterval95[0], 2)} to {formatNumber(suggestion.quality.deltaInterval95[1], 2)} pts.</p>}
           {!suggestion.supported && suggestion.alternativeQuality && <p className="mt-1 text-xs text-[#aebbd0]">No independently supported improvement. Best searched alternative: {formatNumber(suggestion.alternativeQuality.deltaExpectedPoints, 2)} pts vs current; {Array.isArray(suggestion.alternativeQuality.deltaInterval95) ? `approx. 95% sampling interval ${formatNumber(suggestion.alternativeQuality.deltaInterval95[0], 2)} to ${formatNumber(suggestion.alternativeQuality.deltaInterval95[1], 2)} pts.` : 'uncertain.'}</p>}
-          {suggestion.scenarioSummaries?.length > 1 && <ul className="mt-1 text-xs text-[#aebbd0]">{suggestion.scenarioSummaries.map(({key,summary}) => <li key={key}>{key}: {formatNumber(summary.expectedPoints, 2)} pts</li>)}</ul>}
+          {suggestion.scenarioSummaries?.length > 1 && <ul className="mt-1 text-xs text-[#aebbd0]">{suggestion.scenarioSummaries.map(({key,summary,baselinePoints}) => <li key={key}>{key}: {formatNumber(summary.expectedPoints, 2)} pts{Number.isFinite(baselinePoints) ? ` (current: ${formatNumber(baselinePoints, 2)})` : ''}</li>)}</ul>}
           <p className="mt-1 text-xs text-[#aebbd0]">{suggestion.trials.toLocaleString()} independent validation trials. Sampling uncertainty does not cover game changes or unknown future injuries.</p>
           <div className="mt-1 font-['Barlow_Condensed'] text-[20px] font-black leading-none text-[#e8edf5]">
             {details.formation}{formationChanged && <span className="ml-2 rounded bg-[#ffcf66] px-1.5 py-0.5 align-middle font-sans text-[10px] font-bold text-[#241900]">CHANGE FORMATION</span>}
