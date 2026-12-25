@@ -11,6 +11,7 @@ import React, { Component, useState, useEffect, useMemo, useRef, useCallback } f
 import { Plus, Trash2, Users, Zap, Activity, Pencil, Save, RotateCcw, Loader2, Bandage, X, TrendingUp, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, RefreshCw, Info } from 'lucide-react';
 import { useWallet } from '@txnlab/use-wallet-react';
 import WalletConnector from './components/WalletConnector';
+import SquadPitch from './components/SquadPitch';
 import { loadCalculatorState, saveCalculatorState } from './lib/storage';
 import { loadPlayableCatalog } from './lib/playableCatalog';
 import {
@@ -792,7 +793,7 @@ export default function OinkSoccerCalc() {
     },
   );
 
-  const [activeTab, setActiveTab] = useState('upcoming');
+  const [activeTab, setActiveTab] = useState('squad');
   const [editingId, setEditingId] = useState(null);
   const [formTarget, setFormTarget] = useState('mySquad');
   const [showManualForm, setShowManualForm] = useState(false);
@@ -1965,9 +1966,10 @@ export default function OinkSoccerCalc() {
   }, [activeTab, setupReady, buildSettingsCandidates, effectiveMySquad, opponentTeam, selectedFixture, oppForm, oppTactics, oppBoostContext, homeAdvantage, mySimulationBoostContext]);
 
   const tabItems = useMemo(() => ([
-    { key: 'upcoming', icon: '📅', label: 'Upcoming' },
-    { key: 'matchup', icon: '⚽', label: 'Setup' },
-    { key: 'season', icon: '📈', label: 'Season' },
+    { key: 'squad', label: 'Squad' },
+    { key: 'upcoming', label: 'Upcoming' },
+    { key: 'matchup', label: 'Matchup' },
+    { key: 'season', label: 'Season' },
   ]), []);
 
   const activeSuggestions = autoSuggestions;
@@ -3038,19 +3040,27 @@ export default function OinkSoccerCalc() {
   const injuryModalDetails = injuryModalPlayer?.injuryDetails || null;
 
   const isMatchupView = activeTab === 'matchup';
+  const squadLineup = useMemo(() => {
+    const players = effectiveMyTeam.length ? effectiveMyTeam : myTeam;
+    if (!FORMATIONS[myForm]) return [];
+    return players.length === 5 && players.every((player) => player.selectedPosition) && Object.entries(FORMATIONS[myForm].structure).every(([pos, count]) => players.filter((player) => player.selectedPosition === pos).length === count)
+      ? players
+      : assignLineupPositions(players.slice(0, 5), FORMATIONS[myForm].structure);
+  }, [effectiveMyTeam, myTeam, myForm]);
+  const nextUpcoming = upcomingFixtures.find((fixture) => canSelectFixture(fixture));
 
   return (
-    <div className={`${isMatchupView
-      ? 'flex min-h-[100dvh] flex-col bg-[#0a0d12] text-[#e8edf5] font-sans lg:h-[100dvh] lg:min-h-[600px] lg:overflow-hidden lg:pb-0'
+    <div className={`oink-native ${isMatchupView
+      ? 'flex min-h-[100dvh] flex-col bg-[#0a0d12] text-[#e8edf5] font-sans lg:pb-0'
       : 'min-h-screen bg-[#0a0d12] text-[#e8edf5] font-sans pb-8'}`}
     >
-      <header className="sticky top-0 z-[100] border-b border-[#1e2a3a] bg-[#111620]/95 backdrop-blur">
+      <header className="oink-header sticky top-0 z-[100] border-b border-[#1e2a3a] bg-[#111620]/95 backdrop-blur">
         <div className="mx-auto flex h-14 max-w-[1200px] items-center justify-between px-4 md:px-6">
           <div className="min-w-0">
             <div className="truncate font-['Barlow_Condensed'] text-xl font-black leading-none tracking-[0.04em] md:text-2xl">
-              <span className="text-[#00e676]">OINK</span> SOCCER CALCULATOR
+              <span className="oink-wordmark">Oink</span> Tactics
             </div>
-            <div className="text-[11px] text-[#6b7a94]">Season {catalogSeason ?? 'Unknown'}</div>
+            <div className="text-[11px] text-[#6b7a94]">Unofficial companion</div>
           </div>
           <div className="flex items-center gap-2">
             <WalletConnector
@@ -3062,21 +3072,20 @@ export default function OinkSoccerCalc() {
         </div>
       </header>
 
-      <nav className="sticky top-14 z-[99] shrink-0 border-b border-[#1e2a3a] bg-[#111620]">
+      <nav aria-label="Main navigation" className="oink-nav sticky top-14 z-[99] shrink-0 border-b border-[#1e2a3a] bg-[#111620]">
         <div className="mx-auto max-w-[1200px] overflow-x-auto px-2 md:px-6 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          <div className="flex min-w-max items-center gap-1">
+          <div className="oink-nav-grid">
             {tabItems.map((tab) => {
               const isActive = activeTab === tab.key;
               return (
                 <button
                   key={tab.key}
                   onClick={() => setActiveTab(tab.key)}
+                  aria-current={isActive ? 'page' : undefined}
                   className={`relative flex items-center gap-1.5 px-4 py-3 text-sm font-semibold transition ${isActive ? 'text-[#e8edf5]' : 'text-[#6b7a94] hover:text-[#9aa5bb]'
                     }`}
                 >
-                  <span>{tab.icon}</span>
                   <span>{tab.label}</span>
-                  {isActive && <span className="absolute bottom-0 left-2 right-2 h-0.5 rounded-t bg-[#00e676]" />}
                 </button>
               );
             })}
@@ -3084,12 +3093,12 @@ export default function OinkSoccerCalc() {
         </div>
       </nav>
 
-      <section className="shrink-0 border-b border-[#1e2a3a] bg-[linear-gradient(135deg,#161c28,rgba(0,230,118,0.05))]">
+      {isMatchupView && selectedFixture && <section className="oink-forecast shrink-0 border-b border-[#1e2a3a] bg-[#161c28]">
         <div className="mx-auto flex max-w-[1200px] items-center justify-between gap-6 px-4 py-3 md:px-6">
           <div>
             <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#6b7a94]">{headlineProjection.label}</div>
             <div className="font-['Barlow_Condensed'] text-[32px] font-black leading-none text-[#00e676] lg:text-[36px]">{displayedWin}</div>
-            <div className="text-[11px] text-[#6b7a94]">{headlineProjection.source === 'engine' ? `Based on ${headlineProjection.trials.toLocaleString()} simulated matches; goals are match averages.` : 'Waiting for the match simulation.'}</div>
+            <div className="text-[11px] text-[#6b7a94]">{headlineProjection.source === 'engine' ? `Based on ${headlineProjection.trials.toLocaleString()} simulated matches; goals are match averages.` : 'Simulation unavailable until both lineups are ready.'}</div>
           </div>
 
           <div className="grid grid-cols-[1fr_auto_1fr] items-end gap-2">
@@ -3119,41 +3128,27 @@ export default function OinkSoccerCalc() {
             </div>
           </div>
         </div>
-      </section>
+      </section>}
 
-      <main className={`mx-auto px-4 md:px-6 ${isMatchupView ? 'max-w-[1500px] min-h-0 flex-1 py-3' : 'py-5 md:py-6'}`}>
+      <main className="oink-main mx-auto px-3 py-4 md:px-6">
         {activeTab === 'squad' && (
           <section id="tab-squad" className="space-y-4">
-            <div className="grid grid-cols-1 gap-3 rounded-[10px] border border-[#1e2a3a] bg-[#111620] p-4 md:grid-cols-[1fr_auto_1fr]">
-              <div>
-                <div className="mb-1 text-[11px] font-bold uppercase tracking-[0.14em] text-[#00e676]">▲ My Team</div>
-                <select
-                  value={myForm}
-                  onChange={(e) => handleFormChange('my', e.target.value)}
-                  className="w-full rounded-md border border-[#1e2a3a] bg-[#161c28] px-3 py-2 text-sm text-[#e8edf5] outline-none focus:border-[#00e676]"
-                >
-                  {Object.keys(FORMATIONS).map((k) => (
-                    <option key={k} value={k}>{FORMATIONS[k].name}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="hidden flex-col items-center justify-center md:flex">
-                <div className="h-4 w-px bg-[#1e2a3a]" />
-                <div className="font-['Barlow_Condensed'] text-xl font-black text-[#6b7a94]">VS</div>
-                <div className="h-4 w-px bg-[#1e2a3a]" />
-              </div>
-              <div>
-                <div className="mb-1 text-[11px] font-bold uppercase tracking-[0.14em] text-[#ffab00]">▼ Opponent</div>
-                <select
-                  value={oppForm}
-                  onChange={(e) => handleFormChange('opp', e.target.value)}
-                  className="w-full rounded-md border border-[#1e2a3a] bg-[#161c28] px-3 py-2 text-sm text-[#e8edf5] outline-none focus:border-[#ffab00]"
-                >
-                  {Object.keys(FORMATIONS).map((k) => (
-                    <option key={k} value={k}>{FORMATIONS[k].name}</option>
-                  ))}
-                </select>
-              </div>
+            <div className="oink-page-heading"><h1>Squad</h1><span>Catalog: {catalogSeason ? `S${catalogSeason}` : 'Unavailable'}</span></div>
+            <div className="oink-formation-select"><label htmlFor="my-formation">Formation</label>
+              <select id="my-formation" value={myForm} onChange={(e) => handleFormChange('my', e.target.value)}>
+                {Object.keys(FORMATIONS).map((k) => (
+                  <option key={k} value={k}>{FORMATIONS[k].name}</option>
+                ))}
+              </select>
+            </div>
+            <SquadPitch lineup={squadLineup} roster={mySquad.length ? mySquad : liveOwnedLineup} structure={FORMATIONS[myForm]?.structure || {}} Avatar={AssetAvatar} />
+            <div className="oink-opponent-select">
+              <label htmlFor="opponent-formation">Opponent formation</label>
+              <select id="opponent-formation" value={oppForm} onChange={(e) => handleFormChange('opp', e.target.value)}>
+                {Object.keys(FORMATIONS).map((k) => (
+                  <option key={k} value={k}>{FORMATIONS[k].name}</option>
+                ))}
+              </select>
             </div>
 
             <div>
@@ -3302,10 +3297,17 @@ export default function OinkSoccerCalc() {
         )}
 
         {activeTab === 'upcoming' && (
-          <section id="tab-upcoming" className="space-y-4">
+          <section id="tab-upcoming" className={`space-y-4 ${nextUpcoming ? "oink-upcoming-ready" : ""}`}>
+            <div className="oink-page-heading"><h1>Upcoming</h1></div>
+            {nextUpcoming && <div className="oink-next-fixture">
+              <div><h2>Next fixture</h2><p>{getFixtureRoundLabel(nextUpcoming)}</p></div>
+              <div className="oink-fixture-teams"><strong>{nextUpcoming.home_team_name}</strong><span>vs</span><strong>{nextUpcoming.away_team_name}</strong></div>
+              <p>{formatFixtureTime(nextUpcoming.game_time)}</p>
+              <button type="button" className="oink-primary" onClick={() => void handleSelectFixture(nextUpcoming)}>Review fixture <ChevronRight size={18} aria-hidden="true" /></button>
+            </div>}
             <div className="rounded-[10px] border border-[#1e2a3a] bg-[#161c28] p-4">
               <div>
-                <div className="mb-1 text-sm font-bold">Fixtures</div>
+                <h2>Fixtures</h2>
                 <div className="text-xs text-[#6b7a94]">
                   {fixtureSeason
                     ? `Season ${fixtureSeason}${selectedLeagueName ? ` • ${selectedLeagueName}` : ''}`
@@ -3388,9 +3390,10 @@ export default function OinkSoccerCalc() {
 
         {catalogOutOfDate && <div role="alert" className="mx-auto my-3 max-w-[1200px] rounded border border-[#ffab00]/60 bg-[#2d230d] p-3 text-sm text-[#ffdc99]">Player catalog is season {catalogSeason}, but the live game is season {gameCounter.season}. Player recommendations may use outdated assignments; update the catalog before relying on them.</div>}
         {activeTab === 'matchup' && (
-          <section id="tab-matchup" className={selectedFixture ? 'lg:grid lg:h-full lg:min-h-0 lg:grid-rows-[auto_minmax(0,1fr)] lg:gap-3' : 'space-y-4'}>
+          <section id="tab-matchup" className="space-y-4">
+              <div className="oink-page-heading"><h1>Matchup</h1></div>
               <div className="rounded-[10px] border border-[#1e2a3a] bg-[#161c28] p-3">
-                <div className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#00e676]">Selected Matchup</div>
+                <h2>Selected fixture</h2>
                 {selectedFixture ? (
                   <div className="mt-2 grid grid-cols-[44px_minmax(0,1fr)_44px] items-center gap-2">
                     <button
@@ -3505,10 +3508,11 @@ export default function OinkSoccerCalc() {
         {activeTab === 'season' && (
           <SeasonErrorBoundary>
           <section id="tab-season" className="space-y-4">
+            <div className="oink-page-heading"><h1>Season</h1></div>
             <div className="rounded-[10px] border border-[#1e2a3a] bg-[#161c28] p-4">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                 <div>
-                  <div className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#00e676]">Season Prediction</div>
+                  <h2>League projection</h2>
                   <div className="mt-1 text-sm font-semibold text-[#e8edf5]">
                     {selectedLeagueName || 'Select a league'}
                   </div>
@@ -4156,7 +4160,7 @@ function FormationPitch({ suggestion, details, onInjuryOpen, comparison = null }
 
   return (
     <div className="h-full min-h-0 p-2">
-      <div className="relative h-full min-h-0 overflow-hidden rounded-[8px] border border-[#1e2a3a]" style={pitchStyle}>
+      <div className="oink-match-pitch relative h-full min-h-0 overflow-hidden border border-[#1e2a3a]" style={pitchStyle}>
         <div className="pointer-events-none absolute inset-x-0 top-1/2 h-px bg-white/20" />
         <div className="pointer-events-none absolute left-1/2 top-1/2 h-24 w-24 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/20" />
         <div className="pointer-events-none absolute inset-x-[18%] bottom-0 h-[19%] border border-b-0 border-white/20" />
@@ -4460,7 +4464,7 @@ function AssetAvatar({ player }) {
         />
       ) : (
         <div className="flex h-full w-full items-center justify-center rounded-[8px] border border-[#253040] bg-[#161c28] text-[10px] font-bold text-[#9aa5bb]">
-          NFT
+          <Users size={22} aria-hidden="true" />
         </div>
       )}
       <div
@@ -4573,6 +4577,7 @@ function PlayerRow({ player, onInjuryOpen, onRoleChange, onSwap, isBench }) {
         {typeof onRoleChange === 'function' && (
           <select
             value={player.role || ''}
+            aria-label={`Role for ${player.name}`}
             onClick={(event) => event.stopPropagation()}
             onChange={(event) => onRoleChange(event.target.value)}
             className="rounded-[5px] border border-[#1e2a3a] bg-[#161c28] px-2 py-1.5 text-[11px] font-semibold text-[#9aa5bb] outline-none hover:border-[#00e676] focus:border-[#00e676]"
