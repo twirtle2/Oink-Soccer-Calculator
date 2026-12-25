@@ -30,7 +30,6 @@ test('roles and set pieces include blank, legitimate alternatives and Box defend
   assert.ok(candidates.some(c => c.tactics.setPieceTaker && c.lineup.every(p => !p.role)));
   assert.ok(candidates.some(c => !c.tactics.setPieceTaker && c.lineup.every(p => !p.role)));
   assert.ok(candidates.some(c => c.lineup.some(p => p.role === 'ball_winner')));
-  assert.ok(candidates.some(c => c.tactics.setPieceTaker && c.lineup.filter(p => p.role).length > 1));
   assert.ok(candidates.every(c => c.lineup.filter(p => p.role === 'captain').length <= 1 && c.tactics.setPieceTaker !== c.lineup[0].id));
 });
 
@@ -82,6 +81,29 @@ test('fresh rounds share scenario seeds while holding out independent validation
   assert.equal(request.model, 'steps');
   assert.deepEqual(await rankStepCandidates(args), result);
   await assert.rejects(rankStepCandidates({ ...args, seed: 0xffffffff }), /Seed/);
+});
+
+test('original proposals retain a selection path and refinement explores mixed roles with named takers', async () => {
+  const seen = new Map();
+  // Ensure current authoritative stats/injury are passed, never stale copies
+  // from the proposed lineup snapshot or a cached result.
+  const current = squad.map(p => p.id === 'g0' ? { ...p, injury: 'High', stats: { ...p.stats, GKP: 71 } } : p);
+  const runner = async ({ jobs, stage }) => {
+    seen.set(stage, jobs);
+    return oracle({ jobs });
+  };
+  const result = await rankStepCandidates({ ...ctx, candidates, squad: current, baseline: candidates[10], opponent,
+    myHome: true, toEngineLineup: adapter, runner });
+  const refine = seen.get('refinement');
+  assert.ok(refine.some(({request}) => request.home.tactics.setPieceTaker &&
+    request.home.lineup.filter(p => p.role).length > 1));
+  assert.ok([...seen.values()].flat().every(({request}) => request.home.lineup[0].injury === 'High' && request.home.lineup[0].stats.GKP === 71));
+  const indices = new Set(seen.get('selection').map(({key}) => Number(key.split(':')[1])));
+  const firstByShape = Object.keys(STEP_FORMATION_SLOTS).map(shape => candidates.findIndex(c => c.formation === shape));
+  assert.ok(firstByShape.every(i => indices.has(i)));
+  assert.ok(indices.has(10));
+  assert.equal(result.initialCandidateCount, 256);
+  assert.ok(result.totalTrials <= 20000);
 });
 
 test('held out results never reselect candidates and conditional scenarios remain separately evidenced', async () => {

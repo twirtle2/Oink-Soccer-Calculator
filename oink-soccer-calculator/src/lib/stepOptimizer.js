@@ -1,7 +1,7 @@
 // S19 setup search. Specialist rankings only diversify the proposals; no local
 // rating, formation multiplier or heuristic is a forecast. The Step engine is
 // the only scoring oracle, against a specific opponent and unchanged boosts.
-export const STEP_SEARCH_VERSION = 's19-adaptive-v3';
+export const STEP_SEARCH_VERSION = 's19-adaptive-v4';
 export const STEP_ENGINE_VERSION = 'v2.1.1';
 export const STEP_FORMATION_SLOTS = Object.freeze({
   Pyramid: ['GK', 'DF', 'DF', 'MF', 'FW'], Diamond: ['GK', 'DF', 'MF', 'MF', 'FW'],
@@ -259,18 +259,6 @@ export function buildStepCandidates({ squad, maxCandidates = 256, maxLineupsPerF
       add({ formation, lineup: lineups[(i - 1) % lineups.length], tactics: { ...TACTICS[i], setPieceTaker: '' } });
     }
   }
-  // Guaranteed named + mixed legal roles on varied ordered lineups even at
-  // the default cap. The later adaptive pass follows match-engine evidence.
-  for (let i = 0; i < 4 && candidates.length < maxCandidates; i++) {
-    for (const { formation, lineups } of formations) {
-      cancel(signal);
-      const lineup = lineups[i % lineups.length];
-      const base = { formation, lineup, tactics: { ...TACTICS[(i * 7 + 2) % TACTICS.length], setPieceTaker: '' } };
-      const combined = combinedVariants(base);
-      add(combined[1 + (i % Math.max(1, combined.length - 1))]);
-      add(combined[1]);
-    }
-  }
   for (let i = 1; i < TACTICS.length && candidates.length < maxCandidates; i++) {
     for (const { formation, lineups } of formations) {
       cancel(signal);
@@ -328,8 +316,8 @@ function sampleSummary(row, trials) {
 const compareResult = (a, b) => b.summary.expectedPoints - a.summary.expectedPoints || (b.summary.goalsFor - b.summary.goalsAgainst) - (a.summary.goalsFor - a.summary.goalsAgainst) || a.index - b.index;
 
 export const STEP_ADAPTIVE_BUDGET = Object.freeze({
-  screeningTrials: 20, refinementTrials: 32, selectionTrials: 128, finalistTrials: 1024,
-  validationBlocks: 8, maxRefinementCandidates: 192, maxSelection: 20, maxFinalists: 4,
+  screeningTrials: 24, refinementTrials: 32, selectionTrials: 192, finalistTrials: 1024,
+  validationBlocks: 8, maxRefinementCandidates: 144, maxSelection: 20, maxFinalists: 4,
   maxTotalTrials: 20000,
 });
 
@@ -609,7 +597,11 @@ export async function rankStepCandidates({
   const screened = await execute(all.map((_, i) => i), pScreen, 1, 'screening');
   const refined = await execute(expandRefinements({ screened, all, indexesByKey, squad: searchSquad, baselineIndex,
     capacity: refineCapacity, context, signal }), pRefine, 1, 'refinement');
-  const selectionIndexes = diverseIndexes(refined, Math.min(selectionCapacity, refined.length), baselineIndex);
+  // Retain a diverse shortlist from the original proposals as a second
+  // route to selection. Do not make every contender survive two noisy
+  // elimination rounds, and preserve the baseline plus shape coverage.
+  const legacyKeep = diverseIndexes(screened, Math.min(8, selectionCapacity, screened.length), baselineIndex);
+  const selectionIndexes = [...new Set([...legacyKeep, ...diverseIndexes(refined, Math.min(selectionCapacity, refined.length), baselineIndex)])].slice(0, selectionCapacity);
   const selected = await execute(selectionIndexes, pSelect, 1, 'selection');
   const shapes = new Set();
   const winners = selected.filter(result => {
