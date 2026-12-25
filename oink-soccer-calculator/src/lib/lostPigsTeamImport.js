@@ -211,7 +211,8 @@ const mapTeamTactics = (tactics) => {
 };
 
 export const normalizeSetPieceTaker = (tactics, players) => {
-  if (!tactics?.setPieceTaker) return tactics;
+  if (!tactics) return tactics;
+  if (!tactics.setPieceTaker) return { ...tactics, setPieceTaker: '' };
 
   const rawReference = String(tactics.setPieceTaker).trim();
   const assetId = normalizePlayerAssetId(rawReference);
@@ -222,8 +223,8 @@ export const normalizeSetPieceTaker = (tactics, players) => {
   ));
 
   return player
-    ? { ...tactics, setPieceTaker: player.id }
-    : tactics;
+    ? { ...tactics, setPieceTaker: String(player.id) }
+    : { ...tactics, setPieceTaker: rawReference };
 };
 
 const mapTeamPayloadToPlayers = (teamId, payload, { season, catalog } = {}) => {
@@ -235,6 +236,10 @@ const mapTeamPayloadToPlayers = (teamId, payload, { season, catalog } = {}) => {
   const slots = payload?.team_selection?.slots || {};
   const formationLabel = payload?.team?.formation || '';
   const formationKey = deriveFormationKey(formationLabel);
+  if (season19 && (!formationKey || Object.keys(slots).length !== 5
+      || !['1', '2', '3', '4', '5'].every((key) => Object.hasOwn(slots, key)))) {
+    throw new Error(`${S19_UNAVAILABLE} Missing authoritative lineup slots 1–5 or formation.`);
+  }
   if (season19 && (Object.values(slots).some((slot) => !slot?.player_attributes)
       || (Array.isArray(payload?.team_selection?.not_selected) && payload.team_selection.not_selected.some((slot) => !slot?.player_attributes)))) {
     throw new Error(`${S19_UNAVAILABLE} Missing assigned lineup or bench attributes.`);
@@ -245,31 +250,31 @@ const mapTeamPayloadToPlayers = (teamId, payload, { season, catalog } = {}) => {
 
   const mapPlayer = ([slotKey, slot], index) => {
     const attrs = slot.player_attributes || {};
-    const stats = {
-      SPD: clampStat(attrs.speed_rating, 50),
-      ATT: clampStat(attrs.attack_rating, 50),
-      CTL: clampStat(attrs.control_rating, 50),
-      DEF: clampStat(attrs.defense_rating, 50),
-      GKP: clampStat(attrs.goalkeeper_rating, 0),
-      WRT: clampStat(attrs.work_rate, 0),
-      FIN: clampStat(attrs.finishing, 0),
-      HDG: clampStat(attrs.heading, 0),
-      TEC: clampStat(attrs.technique, 0),
-      CMP: clampStat(attrs.composure, 0),
-      TCK: clampStat(attrs.tackling, 0),
-    };
+    let stats, pos, ovr;
+    if (!season19) {
+      stats = {
+        SPD: clampStat(attrs.speed_rating, 50),
+        ATT: clampStat(attrs.attack_rating, 50),
+        CTL: clampStat(attrs.control_rating, 50),
+        DEF: clampStat(attrs.defense_rating, 50),
+        GKP: clampStat(attrs.goalkeeper_rating, 0),
+        WRT: clampStat(attrs.work_rate, 0),
+        FIN: clampStat(attrs.finishing, 0),
+        HDG: clampStat(attrs.heading, 0),
+        TEC: clampStat(attrs.technique, 0),
+        CMP: clampStat(attrs.composure, 0),
+        TCK: clampStat(attrs.tackling, 0),
+      };
 
-    const pos = getPositionKey(attrs.position, stats);
-    if (pos !== 'GK') {
-      stats.GKP = 0;
-    } else if (stats.GKP === 0) {
-      stats.GKP = 50;
+      pos = getPositionKey(attrs.position, stats);
+      if (pos !== 'GK') {
+        stats.GKP = 0;
+      } else if (stats.GKP === 0) {
+        stats.GKP = 50;
+      }
+
+      ovr = computeOvr(stats, pos, attrs.overall_rating);
     }
-
-    const name = attrs.based_on_player
-      || slot.asset?.name
-      || `Opponent ${index + 1}`;
-    const ovr = computeOvr(stats, pos, attrs.overall_rating);
     const injuryDetails = mapInjuryDetails(slot.asset?.injury || slot.injury || attrs.injury);
     const assetId = normalizePlayerAssetId(
       slot.asset?.asset_id
@@ -283,11 +288,23 @@ const mapTeamPayloadToPlayers = (teamId, payload, { season, catalog } = {}) => {
     );
 
     const assigned = season19 ? normalizeS19LivePlayer(attrs, assetId, catalog) : {};
+    if (season19) ({ stats, pos, ovr } = assigned);
+    const name = attrs.based_on_player || slot.asset?.name || `Opponent ${index + 1}`;
+    const isSelected = /^[1-5]$/.test(slotKey);
+    const formationPositions = DEFAULT_FORMATION_POSITIONS[formationKey];
+    const selectedPosition = isSelected ? formationPositions?.[Number(slotKey) - 1] || null : null;
+    // The published formation maps global slot numbers to position lines.
+    // Preserve the source slot, not the player's primary rating-based position.
+    const orderedSlot = season19 && isSelected ? {
+      slotNumber: Number(slotKey),
+      slotIndex: formationPositions.slice(0, Number(slotKey) - 1).filter((position) => position === selectedPosition).length,
+    } : {};
     return {
       id: `teamurl:${teamId}:${slotKey}`,
       name,
       assetName: slot.asset?.name || '',
-      selectedPosition: DEFAULT_FORMATION_POSITIONS[formationKey]?.[Number(slotKey) - 1] || null,
+      selectedPosition,
+      ...orderedSlot,
       pos,
       stats,
       ovr,

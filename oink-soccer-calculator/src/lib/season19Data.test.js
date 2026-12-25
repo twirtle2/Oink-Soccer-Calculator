@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readCandidates, stageAssignedCatalog } from '../../scripts/stage-season19-catalog.mjs';
 import { STEP_STAT_KEYS, CORE_STAT_FIELDS, normalizeS19Attributes, validateS19Catalog } from './season19Data.js';
-import { fetchTeamLineup } from './lostPigsTeamImport.js';
+import { fetchTeamLineup, normalizeSetPieceTaker } from './lostPigsTeamImport.js';
 import { loadPlayableCatalog } from './playableCatalog.js';
 import { buildWalletPlayers } from './walletSync.js';
 
@@ -36,6 +36,31 @@ const authoritative = { season: 19, dataset: 'fc27', datasetSha256: 'fixture',
   sourceRepo: 'https://github.com/stein-f/oink-soccer-common', sourceRef: 'a'.repeat(40),
   assignmentCount: 1, players: [{ assetId: '42', fifaPlayerId: 'L0006', attributes: attrs }] };
 const fixture = () => ({ candidates: readCandidates(csv(source)), assignmentCsv, authoritative, datasetSha256: 'fixture' });
+
+
+// A full synthetic assignment generation allows meaningful testing of the
+// actual import boundary, including the two-player lines and bench separation.
+const lineupFixture = () => {
+  const seedCatalog = stageAssignedCatalog(fixture());
+  const byId = {};
+  const slots = {};
+  for (let i = 1; i <= 6; i++) {
+    const assetId = String(41 + i);
+    const position = i === 1 ? 'Goalkeeper' : i <= 3 ? 'Defense' : 'Attack';
+    const attributes = { ...attrs, position, positions: [position], overall_rating: i === 6 ? 100 : 90,
+      based_on_player: `Synthetic assigned player ${i}`,
+      aggression_rating: 40 + i, goalkeeper_rating: 20 + i };
+    const normalized = normalizeS19Attributes(attributes);
+    byId[assetId] = { ...seedCatalog.assets['42'], ...normalized, assetId, assetKey: `Algorand:${assetId}`,
+      fifaPlayerId: i === 1 ? 'L0006' : String(100 + i) };
+    slots[i] = { asset: { id: assetId }, player_attributes: attributes, role: i === 2 ? 'playmaker' : '' };
+  }
+  const bench = slots[6]; delete slots[6];
+  return { catalog: validateS19Catalog({...seedCatalog, assignmentCount: 6, assets: byId}),
+    payload: { team: { formation: 'The Box', tactics: { Press: 'medium', Tempo: 'normal',
+      LineHeight: 'normal', SetPieceTaker: 43 } },
+      team_selection: {slots, not_selected: [bench]} } };
+};
 
 test('FC27 candidate normalization retains L-prefixed legend, separates pace from speed and leaves seed-dependent GK composites unknown', () => {
   const candidate = readCandidates(csv(source)).get('L0006');
@@ -85,10 +110,46 @@ test('S19 catalog load does not fall back to S18 or unverified live team payload
     await assert.rejects(loadPlayableCatalog({season: 19}), /Season 19 player assignments/);
     assert.equal(calls.length, 1);
 
-    global.fetch = async () => ({ ok: true, json: async () => ({ team_selection: {slots: {'1': {
-      asset: { id: '42' }, player_attributes: {...attrs, overall_rating: 85}
-    }}}})});
+    const { catalog, payload } = lineupFixture();
+    payload.team_selection.slots[1].player_attributes.overall_rating = 85;
+    global.fetch = async () => ({ ok: true, json: async () => payload });
     await assert.rejects(fetchTeamLineup('1', {season: 19}), /Season 19 player assignments/);
-    await assert.rejects(fetchTeamLineup('1', {season: 19, catalog: stageAssignedCatalog(fixture())}), /does not match the verified generation/);
+    await assert.rejects(fetchTeamLineup('1', {season: 19, catalog}), /does not match the verified generation/);
   } finally { global.fetch = original; }
+});
+
+
+test('live S19 import preserves all assigned ratings and exact global/line-local slot ordering across formations', async () => {
+  const original = global.fetch;
+  const {catalog, payload} = lineupFixture();
+  try {
+    global.fetch = async () => ({ ok: true, json: async () => payload });
+    for (const [formation, shape, indices] of [
+      ['The Box', ['GK','DF','DF','FW','FW'], [0,0,1,0,1]],
+      ['The Diamond', ['GK','DF','MF','MF','FW'], [0,0,0,1,0]],
+      ['The Pyramid', ['GK','DF','DF','MF','FW'], [0,0,1,0,0]],
+      ['The Y', ['GK','DF','MF','FW','FW'], [0,0,0,0,1]],
+    ]) {
+      payload.team.formation = formation;
+      const result = await fetchTeamLineup('1', {season: 19, catalog});
+      assert.deepEqual(result.players.map(p=>p.slotNumber), [1,2,3,4,5]);
+      assert.deepEqual(result.players.map(p=>p.slotIndex), indices);
+      assert.deepEqual(result.players.map(p=>p.selectedPosition), shape);
+      // Player attributes remain independent of the position assigned in
+      // this formation; even an outfielder keeps its source GK and aggression.
+      assert.equal(result.players[1].stats.GKP, 22);
+      assert.equal(result.players[1].stats.AGG, 42);
+      assert.equal(result.players[1].stats.pace, 46);
+      assert.equal(result.players[1].role, 'playmaker');
+      assert.equal(result.tactics.setPieceTaker, result.players[1].id);
+      assert.equal(result.availablePlayers[5].slotNumber, undefined);
+      assert.equal(result.availablePlayers[5].slotIndex, undefined);
+      assert.equal(result.availablePlayers[5].selectedPosition, null);
+      assert.equal(result.availablePlayers[5].overall_rating, 100);
+    }
+    payload.team_selection.slots['0'] = payload.team_selection.slots['5'];
+    delete payload.team_selection.slots['5'];
+    await assert.rejects(fetchTeamLineup('1', {season: 19, catalog}), /Missing authoritative lineup slots/);
+  } finally { global.fetch = original; }
+  assert.equal(normalizeSetPieceTaker({setPieceTaker: '43'}, [{id: 7, assetId: '43'}]).setPieceTaker, '7');
 });
