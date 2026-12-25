@@ -1,0 +1,406 @@
+{
+  "season": 19,
+  "model": "steps",
+  "engineVersion": "v2.1.1",
+  "catalogGeneration": "synthetic-parity-v1",
+  "home": {
+    "catalogGeneration": "synthetic-parity-v1",
+    "team": {
+      "id": "home",
+      "formation": "The Pyramid",
+      "tactics": {
+        "Press": "medium",
+        "Tempo": "slow",
+        "LineHeight": "deep"
+      }
+    },
+    "players": [
+      {
+        "id": "home-0",
+        "position": "Goalkeeper",
+        "attributes": {
+          "position": "Goalkeeper",
+          "positions": [
+            "Goalkeeper"
+          ],
+          "goalkeeper_rating": 50,
+          "defense_rating": 57,
+          "speed_rating": 64,
+          "control_rating": 71,
+          "attack_rating": 78,
+          "aggression_rating": 85,
+          "work_rate": 92,
+          "finishing": 54,
+          "heading": 61,
+          "technique": 68,
+          "composure": 75,
+          "tackling": 82,
+          "dribbling": 89,
+          "passing": 51,
+          "crossing": 58,
+          "pace": 65,
+          "strength": 72,
+          "interceptions": 79,
+          "positioning": 86,
+          "marking": 93,
+          "shot_power": 55,
+          "gk_reflexes": 62,
+          "gk_handling": 69,
+          "gk_one_on_one": 76,
+          "overall_rating": 83
+        }
+      },
+      {
+        "id": "home-1",
+        "position": "Defense",
+        "attributes": {
+          "position": "Defense",
+          "positions": [
+            "Defense"
+          ],
+          "goalkeeper_rating": 63,
+          "defense_rating": 70,
+          "speed_rating": 77,
+          "control_rating": 84,
+          "attack_rating": 91,
+          "aggression_rating": 53,
+          "work_rate": 60,
+          "finishing": 67,
+          "heading": 74,
+          "technique": 81,
+          "composure": 88,
+          "tackling": 50,
+          "dribbling": 57,
+          "passing": 64,
+          "crossing": 71,
+          "pace": 78,
+          "strength": 85,
+          "interceptions": 92,
+          "positioning": 54,
+          "marking": 61,
+          "shot_power": 68,
+          "gk_reflexes": 75,
+          "gk_handling": 82,
+          "gk_one_on_one": 89,
+          "overall_rating": 51
+        }
+      },
+      {
+        "id": "home-2",
+        "position": "Defense",
+        "attributes": {
+          "position": "Defense",
+          "positions": [
+            "Defense"
+          ],
+          "goalkeeper_rating": 76,
+          "defense_rating": 83,
+          "speed_rating": 90,
+          "control_rating": 52,
+          "attack_rating": 59,
+          "aggression_rating": 66,
+          "work_rate": 73,
+          "finishing": 80,
+          "heading": 87,
+          "technique": 94,
+          "composure": 56,
+          "tackling": 63,
+          "dribbling": 70,
+          "passing": 77,
+          "crossing": 84,
+          "pace": 91,
+          "strength": 53,
+          "interceptions": 60,
+          "positioning": 67,
+          "marking": 74,
+          "shot_power": 81,
+          "gk_reflexes": 88,
+          "gk_handling": 50,
+          "gk_one_on_one": 57,
+          "overall_rating": 64
+        }
+      },
+      {
+        "id": "home-3",
+        "position": "Midfield",
+        "attributes": {
+          "position": "Midfield",
+          "positions": [
+            "Midfield"
+          ],
+          "goalkeeper_rating": 89,
+          "defense_rating": 51,
+          "speed_rating": 58,
+          "control_rating": 65,
+          "attack_rating": 72,
+          "aggression_rating": 79,
+          "work_rate": 86,
+          "finishing": 93,
+          "heading": 55,
+          "technique": 62,
+          "composure": 69,
+          "tackling": 76,
+          "dribbling": 83,
+          "passing": 90,
+          "crossing": 52,
+          "pace": 59,
+          "strength": 66,
+          "interceptions": 73,
+          "positioning": 80,
+          "marking": 87,
+          "shot_power": 94,
+          "gk_reflexes": 56,
+          "gk_handling": 63,
+          "gk_one_on_one": 70,
+          "overall_rating": 77
+        }
+      },
+      {
+        "id": "home-4",
+        "position": "Attack",
+        "attributes": {
+          "position": "Attack",
+          "positions": [
+            "Attack"
+          ],
+          "goalkeeper_rating": 57,
+          "defense_rating": 64,
+          "speed_rating": 71,
+          "control_rating": 78,
+          "attack_rating": 85,
+          "aggression_rating": 92,
+          "work_rate": 54,
+          "finishing": 61,
+          "heading": 68,
+          "technique": 75,
+          "composure": 82,
+          "tackling": 89,
+          "dribbling": 51,
+          "passing": 58,
+          "crossing": 65,
+          "pace": 72,
+          "strength": 79,
+          "interceptions": 86,
+          "positioning": 93,
+          "marking": 55,
+          "shot_power": 62,
+          "gk_reflexes": 69,
+          "gk_handling": 76,
+          "gk_one_on_one": 83,
+          "overall_rating": 90
+        }
+      }
+    ],
+    "item_boosts": []
+  },
+  "away": {
+    "catalogGeneration": "synthetic-parity-v1",
+    "team": {
+      "id": "away",
+      "formation": "The Pyramid",
+      "tactics": {
+        "Press": "medium",
+        "Tempo": "slow",
+        "LineHeight": "deep"
+      }
+    },
+    "players": [
+      {
+        "id": "away-0",
+        "position": "Goalkeeper",
+        "attributes": {
+          "position": "Goalkeeper",
+          "positions": [
+            "Goalkeeper"
+          ],
+          "goalkeeper_rating": 69,
+          "defense_rating": 76,
+          "speed_rating": 83,
+          "control_rating": 90,
+          "attack_rating": 52,
+          "aggression_rating": 59,
+          "work_rate": 66,
+          "finishing": 73,
+          "heading": 80,
+          "technique": 87,
+          "composure": 94,
+          "tackling": 56,
+          "dribbling": 63,
+          "passing": 70,
+          "crossing": 77,
+          "pace": 84,
+          "strength": 91,
+          "interceptions": 53,
+          "positioning": 60,
+          "marking": 67,
+          "shot_power": 74,
+          "gk_reflexes": 81,
+          "gk_handling": 88,
+          "gk_one_on_one": 50,
+          "overall_rating": 57
+        }
+      },
+      {
+        "id": "away-1",
+        "position": "Defense",
+        "attributes": {
+          "position": "Defense",
+          "positions": [
+            "Defense"
+          ],
+          "goalkeeper_rating": 82,
+          "defense_rating": 89,
+          "speed_rating": 51,
+          "control_rating": 58,
+          "attack_rating": 65,
+          "aggression_rating": 72,
+          "work_rate": 79,
+          "finishing": 86,
+          "heading": 93,
+          "technique": 55,
+          "composure": 62,
+          "tackling": 69,
+          "dribbling": 76,
+          "passing": 83,
+          "crossing": 90,
+          "pace": 52,
+          "strength": 59,
+          "interceptions": 66,
+          "positioning": 73,
+          "marking": 80,
+          "shot_power": 87,
+          "gk_reflexes": 94,
+          "gk_handling": 56,
+          "gk_one_on_one": 63,
+          "overall_rating": 70
+        }
+      },
+      {
+        "id": "away-2",
+        "position": "Defense",
+        "attributes": {
+          "position": "Defense",
+          "positions": [
+            "Defense"
+          ],
+          "goalkeeper_rating": 50,
+          "defense_rating": 57,
+          "speed_rating": 64,
+          "control_rating": 71,
+          "attack_rating": 78,
+          "aggression_rating": 85,
+          "work_rate": 92,
+          "finishing": 54,
+          "heading": 61,
+          "technique": 68,
+          "composure": 75,
+          "tackling": 82,
+          "dribbling": 89,
+          "passing": 51,
+          "crossing": 58,
+          "pace": 65,
+          "strength": 72,
+          "interceptions": 79,
+          "positioning": 86,
+          "marking": 93,
+          "shot_power": 55,
+          "gk_reflexes": 62,
+          "gk_handling": 69,
+          "gk_one_on_one": 76,
+          "overall_rating": 83
+        }
+      },
+      {
+        "id": "away-3",
+        "position": "Midfield",
+        "attributes": {
+          "position": "Midfield",
+          "positions": [
+            "Midfield"
+          ],
+          "goalkeeper_rating": 63,
+          "defense_rating": 70,
+          "speed_rating": 77,
+          "control_rating": 84,
+          "attack_rating": 91,
+          "aggression_rating": 53,
+          "work_rate": 60,
+          "finishing": 67,
+          "heading": 74,
+          "technique": 81,
+          "composure": 88,
+          "tackling": 50,
+          "dribbling": 57,
+          "passing": 64,
+          "crossing": 71,
+          "pace": 78,
+          "strength": 85,
+          "interceptions": 92,
+          "positioning": 54,
+          "marking": 61,
+          "shot_power": 68,
+          "gk_reflexes": 75,
+          "gk_handling": 82,
+          "gk_one_on_one": 89,
+          "overall_rating": 51
+        }
+      },
+      {
+        "id": "away-4",
+        "position": "Attack",
+        "attributes": {
+          "position": "Attack",
+          "positions": [
+            "Attack"
+          ],
+          "goalkeeper_rating": 76,
+          "defense_rating": 83,
+          "speed_rating": 90,
+          "control_rating": 52,
+          "attack_rating": 59,
+          "aggression_rating": 66,
+          "work_rate": 73,
+          "finishing": 80,
+          "heading": 87,
+          "technique": 94,
+          "composure": 56,
+          "tackling": 63,
+          "dribbling": 70,
+          "passing": 77,
+          "crossing": 84,
+          "pace": 91,
+          "strength": 53,
+          "interceptions": 60,
+          "positioning": 67,
+          "marking": 74,
+          "shot_power": 81,
+          "gk_reflexes": 88,
+          "gk_handling": 50,
+          "gk_one_on_one": 57,
+          "overall_rating": 64
+        }
+      }
+    ],
+    "item_boosts": []
+  },
+  "myHome": true,
+  "trials": 20,
+  "seed": 1729,
+  "detailed": true,
+  "scenarios": [
+    {
+      "key": "baseline",
+      "boosts": []
+    },
+    {
+      "key": "boost",
+      "boosts": [
+        {
+          "boost_type": "Team Boost",
+          "min_boost": 1.05,
+          "max_boost": 1.05
+        }
+      ]
+    }
+  ]
+}

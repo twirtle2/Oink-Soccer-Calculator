@@ -775,3 +775,21 @@ test('imports the game formation slot rather than treating primary position as t
     assert.equal(result.players[0].selectedPosition, 'FW');
   });
 });
+
+test('authoritative empty boosts remain known even if irrelevant effectiveness lookup fails', async () => {
+  await withMockedFetch(async url => String(url).endsWith('/boosts') ? okResponse({ boosts: [] }) : { ok: false, status: 503 }, async () => {
+    const state = await fetchTeamBoostState({ teamId: 'AlgorandAsset:123', leagueId: '1', season: 19 });
+    assert.equal(state.source, 'live');
+    assert.deepEqual(state.boosts, []);
+    assert.equal(state.effectivenessPct, null);
+  });
+});
+
+test('malformed boost rows or missing effectiveness for a nonempty state do not become no boost', async () => {
+  await withMockedFetch(async () => okResponse({}), async () => {
+    await assert.rejects(fetchTeamActiveBoosts('AlgorandAsset:123'), /Malformed/);
+  });
+  await withMockedFetch(async url => String(url).endsWith('/boosts') ? okResponse({ boosts: [{ boost: { boost_type: 'Team Boost' } }] }) : okResponse({}), async () => {
+    await assert.rejects(fetchTeamBoostState({ teamId: 'AlgorandAsset:123', leagueId: '1', season: 19 }), /effectiveness is unavailable/);
+  });
+});

@@ -84,14 +84,14 @@ export default function WalletConnector({ onSync, isSyncing, syncMeta }) {
 
   const canSync = connectedAddresses.length > 0 && !isSyncing;
   const buttonLabel = connectedAddresses.length > 0
-    ? (primaryIdentity?.name || 'Wallet Connected')
+    ? (primaryIdentity?.name || 'Connected')
     : 'Connect Wallet';
 
   return (
     <div className="relative z-50" ref={popoverRef}>
       <button
         onClick={() => setOpen((prev) => !prev)}
-        className="inline-flex items-center gap-2 rounded-2xl border border-slate-400/70 bg-slate-900/90 px-4 py-2 text-sm font-bold text-white shadow-glow transition hover:border-emerald-300"
+        className="inline-flex items-center gap-2 rounded-2xl border border-slate-400/70 bg-slate-900/90 px-2.5 py-2 text-sm font-bold text-white sm:px-4 shadow-glow transition hover:border-emerald-300"
       >
         {primaryIdentity?.avatarUrl && !avatarLoadFailed ? (
           <img
@@ -103,7 +103,7 @@ export default function WalletConnector({ onSync, isSyncing, syncMeta }) {
         ) : (
           <Wallet size={16} className="text-emerald-300" />
         )}
-        <span className="max-w-[170px] truncate">{buttonLabel}</span>
+        <span className="max-w-[88px] truncate sm:max-w-[170px]">{buttonLabel}</span>
         {connectedAddresses.length > 0 && (
           <span className="rounded-full border border-emerald-500/40 bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-black text-emerald-300">
             {connectedAddresses.length}

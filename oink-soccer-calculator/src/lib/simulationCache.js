@@ -1,3 +1,5 @@
+import { STEP_ENGINE, STEP_ENGINE_COMMIT, STEP_ENGINE_PROFILE } from './engineSimulation.js';
+
 // Bounded to keep a long browser session from accumulating every fixture.
 export function createSimulationCache(limit = 16, { storage = null, storageKey = '', shouldPersist = () => true, serialize = (value) => value } = {}) {
   const entries = new Map();
@@ -38,4 +40,4 @@ export function validSimulationJob(job) {
 }
 
 // Fixture time is represented by the boosts that actually cover that fixture.
-export const setupSimulationKey = ({ squad, opponent, myHome, boosts }) => JSON.stringify({ version: 2, squad, opponent, myHome, boosts });
+export const setupSimulationKey = ({ squad, opponent, myHome, boosts }) => JSON.stringify({ version: 3, engine: STEP_ENGINE, commit: STEP_ENGINE_COMMIT, profile: STEP_ENGINE_PROFILE, squad, opponent, myHome, boosts });

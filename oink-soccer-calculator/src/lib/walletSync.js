@@ -72,6 +72,12 @@ export const buildWalletPlayers = (heldAssetIds, catalogByAssetId) => {
       assetKey: entry.assetKey,
       playerName: entry.playerName,
       season: entry.season,
+      ...(entry.catalogSeason === 19 ? {
+        catalogSeason: entry.catalogSeason,
+        catalogGeneration: entry.catalogGeneration,
+        overall_rating: entry.overall_rating,
+        tags: entry.tags,
+      } : {}),
       positions: Array.isArray(entry.positions) && entry.positions.length > 0
         ? entry.positions
         : [entry.pos],
@@ -134,7 +140,13 @@ export const applyLivePlayerDetails = (players, livePlayers = []) => {
   const result = players.map((player) => {
     const live = liveByAssetId.get(getPlayerAssetId(player));
     if (!live || player.source !== 'wallet') return player;
+    if (player.catalogSeason === 19 && (live.catalogSeason !== 19
+      || live.catalogGeneration !== player.catalogGeneration)) return player;
     const details = { stats: live.stats, pos: live.pos, positions: live.positions, ovr: live.ovr, playerName: live.name, injury: live.injury || null, injuryDetails: live.injuryDetails || null };
+    if (live.catalogSeason === 19) Object.assign(details, {
+      season: live.season, catalogSeason: live.catalogSeason,
+      catalogGeneration: live.catalogGeneration, overall_rating: live.overall_rating, tags: live.tags,
+    });
     if (Object.keys(details).every((key) => JSON.stringify(player[key] ?? null) === JSON.stringify(details[key] ?? null))) return player;
     changed = true;
     return { ...player, ...details };

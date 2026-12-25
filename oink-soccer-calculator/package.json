@@ -9,7 +9,7 @@
   "homepage": "https://twirtle2.github.io/Oink-Soccer-Calculator/",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && node scripts/check-step-worker-build.mjs",
     "lint": "eslint . --max-warnings 0",
     "test": "node --test \"src/**/*.test.js\"",
     "preview": "vite preview",

@@ -1,16 +1,19 @@
-import { shouldRunSetupAnalysis } from './lib/simulationReadiness.js';
+import { shouldRunSetupAnalysis, resolveFixtureSides, fixtureBoostBinding, knownLiveBoostState } from './lib/simulationReadiness.js';
 
-import { createSimulationCache, pendingSimulationJobs, validSimulationJob, setupSimulationKey } from './lib/simulationCache.js';
+import { createSimulationCache, validSimulationJob } from './lib/simulationCache.js';
 import { indexOwnResults, fixtureProjection, selectFixtureOutcomeRow, blendProjections, playedPoints } from './lib/simulationPlanning.js';
 import { compareSetup } from './lib/setupChanges.js';
-import { engineBoosts, engineLineup } from './lib/engineSimulation.js';
+import { engineBoosts, engineLineup, makeStepRequest, stepSimulationFingerprint, STEP_ENGINE_COMMIT, STEP_ENGINE_PROFILE } from './lib/engineSimulation.js';
+import { buildStepCandidates, rankStepCandidates, makeStepPoolRunner, stepEligibleRoles, STEP_SEARCH_VERSION } from './lib/stepOptimizer.js';
+import { stepCatalogReady, stepContext, stepRoster, stepSetupFromModel, STEP_NOT_READY } from './lib/stepReadiness.js';
 import { selectMatchupDisplay } from './lib/simulationDisplay.js';
-import { getFixtureBoostState } from './lib/fixtureBoosts.js';
+import { getKnownFixtureBoostState, knownItemEffectiveness, teamItemEffectivenessLevels } from './lib/fixtureBoosts.js';
 import { createSimulationPool } from './lib/simulationPool.js';
 import React, { Component, useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { Plus, Trash2, Users, Zap, Activity, Pencil, Save, RotateCcw, Loader2, Bandage, X, TrendingUp, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, RefreshCw, Info } from 'lucide-react';
 import { useWallet } from '@txnlab/use-wallet-react';
 import WalletConnector from './components/WalletConnector';
+import SquadPitch from './components/SquadPitch';
 import { loadCalculatorState, saveCalculatorState } from './lib/storage';
 import { loadPlayableCatalog } from './lib/playableCatalog';
 import {
@@ -19,7 +22,6 @@ import {
 } from './lib/indexer';
 import { applyLiveLineupInjuries, applyLivePlayerDetails, buildWalletPlayers, mergeWalletPlayers } from './lib/walletSync';
 import {
-  fetchCurrentSeason,
   fetchGameCounter,
   fetchLeagueSeasonFixtures,
   fetchLeagueSeasonStats,
@@ -47,9 +49,7 @@ import {
   DR_DECAY,
   DR_MIN,
   FORMATIONS,
-  OUT_OF_POSITION_SCALE,
   PLAYER_ROLES,
-  SKILL_CURVE,
   TACTICS,
 } from './lib/gameRules';
 
@@ -86,104 +86,6 @@ const INJURIES = {
 };
 
 // --- Math Functions ---
-const getStat = (stats, key, fallbackKey = null) => {
-  const value = Number(stats?.[key]);
-  if (Number.isFinite(value) && value > 0) return value;
-  if (!fallbackKey) return 0;
-  const fallback = Number(stats?.[fallbackKey]);
-  return Number.isFinite(fallback) ? fallback : 0;
-};
-
-const getBoostedStats = (stats, boostMults = {}) => ({
-  SPD: getStat(stats, 'SPD') * (boostMults.SPD || 1),
-  ATT: getStat(stats, 'ATT') * (boostMults.ATT || 1),
-  CTL: getStat(stats, 'CTL') * (boostMults.CTL || 1),
-  DEF: getStat(stats, 'DEF') * (boostMults.DEF || 1),
-  GKP: getStat(stats, 'GKP') * (boostMults.GKP || 1),
-  WRT: getStat(stats, 'WRT', 'SPD'),
-  FIN: getStat(stats, 'FIN', 'ATT'),
-  HDG: getStat(stats, 'HDG', 'ATT'),
-  TEC: getStat(stats, 'TEC', 'CTL'),
-  CMP: getStat(stats, 'CMP', 'CTL'),
-  TCK: getStat(stats, 'TCK', 'DEF'),
-});
-
-const weightedRounded = (numerator, divisor) => {
-  if (!divisor) return 0;
-  return Math.round(numerator / divisor);
-};
-
-const applySkillCurve = (raw) => {
-  if (raw <= 0) return SKILL_CURVE.floor;
-  if (raw >= 100) return 100;
-  return Math.max(SKILL_CURVE.floor, Math.pow(raw / 100, SKILL_CURVE.exponent) * 100);
-};
-
-const getRawControlScore = (stats, boostMults = {}, tacticsInput = DEFAULT_TACTICS) => {
-  const boosted = getBoostedStats(stats, boostMults);
-  const tactics = normalizeTactics(tacticsInput);
-  if (tactics.press === 'high') {
-    return weightedRounded((boosted.CTL * 3) + (boosted.WRT * 2), 5);
-  }
-  if (tactics.press === 'low') {
-    return weightedRounded((boosted.CTL * 5) + boosted.WRT, 6);
-  }
-  return weightedRounded((boosted.CTL * 4) + boosted.WRT, 5);
-};
-
-const getControlScore = (stats, pos, injuryMod = 1.0, boostMults = {}, tacticsInput = DEFAULT_TACTICS) => (
-  applySkillCurve(getRawControlScore(stats, boostMults, tacticsInput)) * injuryMod
-);
-
-const getAttackScoreForChance = (stats, chanceType = 'OpenPlay', injuryMod = 1.0, boostMults = {}) => {
-  const boosted = getBoostedStats(stats, boostMults);
-  let raw;
-  switch (chanceType) {
-    case 'Cross':
-      raw = weightedRounded((boosted.ATT * 2) + (boosted.HDG * 2) + boosted.SPD, 5);
-      break;
-    case 'Corner':
-      raw = weightedRounded((boosted.ATT * 2) + (boosted.HDG * 3), 5);
-      break;
-    case 'LongRange':
-      raw = weightedRounded((boosted.ATT * 2) + (boosted.TEC * 3), 5);
-      break;
-    case 'FreeKick':
-      raw = weightedRounded(boosted.ATT + (boosted.TEC * 3), 4);
-      break;
-    case 'Penalty':
-      raw = weightedRounded((boosted.ATT * 2) + (boosted.CMP * 3), 5);
-      break;
-    case 'GoalKeeperShot':
-      raw = weightedRounded(boosted.ATT + boosted.FIN + (boosted.SPD * 3), 5);
-      break;
-    case 'OpenPlay':
-    default:
-      raw = weightedRounded((boosted.ATT * 2) + boosted.FIN + boosted.SPD, 4);
-      break;
-  }
-  return applySkillCurve(raw) * injuryMod;
-};
-
-const getAttackScore = (stats, pos, injuryMod = 1.0, boostMults = {}) =>
-  getAttackScoreForChance(stats, 'OpenPlay', injuryMod, boostMults);
-
-const getDefenseScore = (stats, pos, injuryMod = 1.0, boostMults = {}, tacticsInput = DEFAULT_TACTICS) => {
-  const boosted = getBoostedStats(stats, boostMults);
-  const tactics = normalizeTactics(tacticsInput);
-  let raw;
-  if (pos === 'GK') {
-    raw = weightedRounded((boosted.GKP * 5) + boosted.SPD, 6);
-  } else if (tactics.lineHeight === 'high') {
-    raw = weightedRounded((boosted.DEF * 3) + (boosted.TCK * 2) + (boosted.SPD * 3), 8);
-  } else if (tactics.lineHeight === 'deep') {
-    raw = weightedRounded((boosted.DEF * 6) + (boosted.TCK * 2), 8);
-  } else {
-    raw = weightedRounded((boosted.DEF * 5) + (boosted.TCK * 2) + boosted.SPD, 8);
-  }
-  return applySkillCurve(raw) * injuryMod;
-};
-
 const getOfficialOvr = (stats, pos) => {
   if (pos === 'GK') return Math.round(((stats.GKP * 5) + stats.SPD) / 6);
   if (pos === 'DF') return Math.round(((stats.DEF * 5) + stats.SPD) / 6);
@@ -191,144 +93,6 @@ const getOfficialOvr = (stats, pos) => {
   if (pos === 'FW') return Math.round(((stats.ATT * 3) + stats.SPD) / 4);
   return 0;
 };
-
-const hasPlayablePosition = (player, position) => {
-  const valid = player.positions && player.positions.length > 0 ? player.positions : [player.pos];
-  return valid.includes(position);
-};
-
-const captainQuality = (player) => {
-  const stats = player?.stats || {};
-  const primary = player?.pos === 'GK' ? getStat(stats, 'GKP') : getStat(stats, 'CTL');
-  return (primary + getStat(stats, 'CMP', 'CTL')) / 2;
-};
-
-const assignLineupPositions = (players, structure) => {
-  const slots = Object.entries(structure).flatMap(([pos, count]) => (
-    Array.from({ length: count }, (_, index) => ({ pos, index }))
-  ));
-  if (players.length === 0 || slots.length === 0) return [];
-
-  let best = null;
-  let bestScore = -Infinity;
-  const used = new Set();
-
-  const backtrack = (slotIndex, current, score) => {
-    if (slotIndex === slots.length || current.length === players.length) {
-      if (score > bestScore) {
-        bestScore = score;
-        best = [...current];
-      }
-      return;
-    }
-
-    const slot = slots[slotIndex];
-    const selectedPosition = slot.pos;
-    for (const player of players) {
-      if (used.has(player.id)) continue;
-      used.add(player.id);
-      const inPosition = hasPlayablePosition(player, selectedPosition);
-      const fit = getOfficialOvr(player.stats, selectedPosition) + (inPosition ? 100 : 0);
-      current.push({
-        ...player,
-        selectedPosition,
-        slotIndex: slot.index,
-        outOfPosition: !inPosition,
-      });
-      backtrack(slotIndex + 1, current, score + fit);
-      current.pop();
-      used.delete(player.id);
-    }
-  };
-
-  backtrack(0, [], 0);
-  return best || [];
-};
-
-const roughPlayerValue = (player) => (
-  getOfficialOvr(player.stats, player.pos)
-  + getStat(player.stats, 'WRT', 'SPD') * 0.08
-  + getStat(player.stats, 'HDG', 'ATT') * 0.06
-  + getStat(player.stats, 'TEC', 'CTL') * 0.06
-  + getStat(player.stats, 'CMP', 'CTL') * 0.04
-  + getStat(player.stats, 'TCK', 'DEF') * 0.06
-);
-
-const ROLE_ELIGIBLE_POSITIONS = {
-  [PLAYER_ROLES.captain.value]: ['GK', 'DF', 'MF', 'FW'],
-  [PLAYER_ROLES.targetMan.value]: ['FW'],
-  [PLAYER_ROLES.playmaker.value]: ['MF'],
-  [PLAYER_ROLES.ballWinner.value]: ['DF', 'MF'],
-};
-
-const isEligibleForRole = (player, roleValue) => {
-  const eligiblePositions = ROLE_ELIGIBLE_POSITIONS[roleValue] || [];
-  const selectedPosition = player.selectedPosition || player.pos;
-  return eligiblePositions.includes(selectedPosition);
-};
-
-const positionPenaltyMod = (player) => (player.outOfPosition ? OUT_OF_POSITION_SCALE : 1);
-
-const getRoleCandidateIds = (lineup, tactics) => ({
-  captain: [...lineup]
-    .filter((player) => isEligibleForRole(player, PLAYER_ROLES.captain.value))
-    .sort((a, b) => captainQuality(b) - captainQuality(a))
-    .slice(0, 3)
-    .map((player) => player.id),
-  targetMan: [...lineup]
-    .filter((player) => isEligibleForRole(player, PLAYER_ROLES.targetMan.value))
-    .sort((a, b) => (
-      (getAttackScoreForChance(b.stats, 'Corner', positionPenaltyMod(b)) + getAttackScoreForChance(b.stats, 'Cross', positionPenaltyMod(b)))
-      - (getAttackScoreForChance(a.stats, 'Corner', positionPenaltyMod(a)) + getAttackScoreForChance(a.stats, 'Cross', positionPenaltyMod(a)))
-    ))
-    .slice(0, 3)
-    .map((player) => player.id),
-  playmaker: [...lineup]
-    .filter((player) => isEligibleForRole(player, PLAYER_ROLES.playmaker.value))
-    .sort((a, b) => (
-      getControlScore(b.stats, b.selectedPosition || b.pos, positionPenaltyMod(b), {}, tactics)
-      - getControlScore(a.stats, a.selectedPosition || a.pos, positionPenaltyMod(a), {}, tactics)
-    ))
-    .slice(0, 3)
-    .map((player) => player.id),
-  ballWinner: [...lineup]
-    .filter((player) => isEligibleForRole(player, PLAYER_ROLES.ballWinner.value))
-    .sort((a, b) => (
-      getDefenseScore(b.stats, b.selectedPosition || b.pos, positionPenaltyMod(b), {}, tactics)
-      - getDefenseScore(a.stats, a.selectedPosition || a.pos, positionPenaltyMod(a), {}, tactics)
-    ))
-    .slice(0, 3)
-    .map((player) => player.id),
-});
-
-const applyRolesToLineup = (lineup, roleById) => lineup.map((player) => ({
-  ...player,
-  role: roleById[String(player.id)] || '',
-}));
-
-const candidateRoles = (lineup, tactics, offset = 0) => {
-  const candidates = getRoleCandidateIds(lineup, tactics);
-  const roles = [['captain', PLAYER_ROLES.captain.value], ['targetMan', PLAYER_ROLES.targetMan.value], ['playmaker', PLAYER_ROLES.playmaker.value], ['ballWinner', PLAYER_ROLES.ballWinner.value]];
-  const assigned = {};
-  const used = new Set();
-  for (const [name, role] of roles) {
-    const ordered = [...candidates[name].slice(offset), ...candidates[name].slice(0, offset)];
-    const id = ordered.find((candidate) => !used.has(String(candidate)) && (role !== PLAYER_ROLES.captain.value || captainQuality(lineup.find((p) => String(p.id) === String(candidate))) >= 60));
-    if (id != null) { assigned[String(id)] = role; used.add(String(id)); }
-  }
-  return applyRolesToLineup(lineup, assigned);
-};
-
-const getSetPieceCandidates = (lineup) => [
-  '',
-  ...[...lineup]
-    .sort((a, b) => (
-      (getAttackScoreForChance(b.stats, 'FreeKick') + getAttackScoreForChance(b.stats, 'Penalty') + getStat(b.stats, 'TEC', 'CTL'))
-      - (getAttackScoreForChance(a.stats, 'FreeKick') + getAttackScoreForChance(a.stats, 'Penalty') + getStat(a.stats, 'TEC', 'CTL'))
-    ))
-    .slice(0, 4)
-    .map((player) => player.id),
-];
 
 const formatNumber = (value, decimals = 1) => {
   const parsed = Number(value);
@@ -621,7 +385,7 @@ const getBoostEffectivenessForPlannedUse = (baseEffectivenessPct, plannedBoosted
   const parsedBase = baseEffectivenessPct === null || baseEffectivenessPct === undefined
     ? Number.NaN
     : Number(baseEffectivenessPct);
-  const base = Number.isFinite(parsedBase) ? parsedBase : 100;
+  const base = parsedBase; // callers must provide verified current effectiveness
   const decay = Math.max(DR_MIN, Math.pow(DR_DECAY, Math.max(0, Number(plannedBoostedDays) || 0)));
   return Math.max(0, Math.min(100, base * decay));
 };
@@ -719,9 +483,6 @@ const getActiveBoostWindows = (teamBoostState, now = Date.now()) => {
     .filter(Boolean);
 };
 
-const getBoostStateForFixture = (state, fixture) => (
-  getFixtureBoostState(state, getFixtureTimeValue(fixture), TEAM_BOOST_STATE_EMPTY)
-);
 
 const getFixtureActiveBoost = (fixture, activeBoostWindows) => {
   if (!fixture || activeBoostWindows.length === 0) return null;
@@ -763,6 +524,17 @@ export default function OinkSoccerCalc() {
   const [ownedTeamModels, setOwnedTeamModels] = useState({});
   const [importedOpponentTeamId, setImportedOpponentTeamId] = useState(null);
   const [catalogSeason, setCatalogSeason] = useState(null);
+  const [verifiedCatalog, setVerifiedCatalog] = useState(null);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const currentGenerationRef = useRef(null);
+  const liveSeason = Number(gameCounter?.season) || null;
+  const stepReady = stepCatalogReady(liveSeason, verifiedCatalog);
+  const simulationContext = useMemo(() => stepContext(liveSeason, verifiedCatalog), [liveSeason, verifiedCatalog]);
+  currentGenerationRef.current = simulationContext?.catalogGeneration ?? null;
+  const fetchVerifiedLineup = useCallback((teamId) => {
+    if (!stepReady) return Promise.reject(new Error(STEP_NOT_READY));
+    return fetchTeamLineup(teamId, { season: 19, catalog: verifiedCatalog });
+  }, [stepReady, verifiedCatalog]);
   const [walletSyncing, setWalletSyncing] = useState(false);
   const [heldItems, setHeldItems] = useState(EMPTY_HELD_ITEMS);
 
@@ -779,9 +551,10 @@ export default function OinkSoccerCalc() {
   const [myBoost] = useState(persistedState.myBoost || 'None');
   const [myBoostApps] = useState(persistedState.myBoostApps || 1);
   const [itemCooldownUntil, setItemCooldownUntil] = useState(persistedState.itemCooldownUntil || null);
-  const [myBoostState, setMyBoostState] = useState(createManualFallbackBoostState(persistedState.myBoost || 'None', persistedState.myBoostApps || 1));
+  const [myBoostState, setMyBoostState] = useState(TEAM_BOOST_STATE_EMPTY);
   const [oppBoostState, setOppBoostState] = useState(TEAM_BOOST_STATE_EMPTY);
-  const [boostOpponentId, setBoostOpponentId] = useState(null);
+  const [loadedBoostBinding, setLoadedBoostBinding] = useState('');
+  const [fixtureBoostRevision, setFixtureBoostRevision] = useState(0);
   const [homeAdvantage, setHomeAdvantage] = useState(persistedState.homeAdvantage || 'home'); // 'home' or 'away'
   const [walletSyncMeta, setWalletSyncMeta] = useState(
     persistedState.walletSyncMeta || {
@@ -792,7 +565,7 @@ export default function OinkSoccerCalc() {
     },
   );
 
-  const [activeTab, setActiveTab] = useState('upcoming');
+  const [activeTab, setActiveTab] = useState('squad');
   const [editingId, setEditingId] = useState(null);
   const [formTarget, setFormTarget] = useState('mySquad');
   const [showManualForm, setShowManualForm] = useState(false);
@@ -892,7 +665,7 @@ export default function OinkSoccerCalc() {
     : null;
 
   useEffect(() => {
-    if (activeTab !== 'upcoming' || upcomingFixtures.length === 0 || detectedMyTeamIds.length === 0) {
+    if (!stepReady || activeTab !== 'upcoming' || upcomingFixtures.length === 0 || detectedMyTeamIds.length === 0) {
       return undefined;
     }
 
@@ -919,7 +692,7 @@ export default function OinkSoccerCalc() {
       const loadedEntries = await Promise.all(
         opponentIds.map(async (teamId) => {
           try {
-            const lineup = await fetchTeamLineup(teamId);
+            const lineup = await fetchVerifiedLineup(teamId);
             return [teamId, lineup];
           } catch (error) {
             return [teamId, { fetchError: getErrorMessage(error, 'Lineup unavailable.') }];
@@ -939,9 +712,15 @@ export default function OinkSoccerCalc() {
     return () => {
       cancelled = true;
     };
-  }, [activeTab, detectedMyTeamIds, seasonTeams, upcomingFixtures]);
+  }, [activeTab, detectedMyTeamIds, fetchVerifiedLineup, seasonTeams, stepReady, upcomingFixtures]);
 
-  const fixtureSeason = gameCounter?.season || catalogSeason;
+  useEffect(() => {
+    walletSyncRunRef.current++; setWalletSyncing(false); setImportingTeamUrl(false); setLoadedBoostBinding(''); setMyBoostState(TEAM_BOOST_STATE_EMPTY); setOppBoostState(TEAM_BOOST_STATE_EMPTY);
+    setSeasonTeams({}); setOwnedTeamModels({}); setImportedOpponentTeamId(null);
+    setOpponentTeam([]); setHeldItems(EMPTY_HELD_ITEMS); setSeasonBoosts({}); setHistoricalFifth([]); setSeasonItemHistory(null);
+  }, [simulationContext]);
+
+  const fixtureSeason = liveSeason === 19 ? 19 : null;
   const fixtureRounds = Math.max(1, Math.min(60, gameCounter?.games_per_season || 44));
 
   const getLeagueIdForTeamId = useCallback((teamId) => {
@@ -950,65 +729,23 @@ export default function OinkSoccerCalc() {
     return found?.leagueId || null;
   }, [leagueIndex]);
 
+  const selectedSides = useMemo(() => resolveFixtureSides(selectedFixture, detectedMyTeamIds), [selectedFixture, detectedMyTeamIds]);
   const myTeamIdForBoosts = useMemo(() => {
+    if (selectedFixture) return selectedSides?.myTeamId ?? null;
     if (detectedMyTeamIds.length === 0) return null;
-    if (!selectedLeagueId || !leagueIndex?.byLeague?.[selectedLeagueId]) {
-      return detectedMyTeamIds[0] || null;
-    }
-    const leagueTeamIds = new Set((leagueIndex.byLeague[selectedLeagueId] || []).map((team) => team.teamId));
-    return detectedMyTeamIds.find((teamId) => leagueTeamIds.has(teamId)) || detectedMyTeamIds[0] || null;
-  }, [detectedMyTeamIds, leagueIndex, selectedLeagueId]);
-
-  const opponentTeamIdForBoosts = useMemo(
-    () => importedOpponentTeamId || null,
-    [importedOpponentTeamId],
-  );
-
-  const myTeamLeagueIdForBoosts = useMemo(
-    () => getLeagueIdForTeamId(myTeamIdForBoosts) || (selectedLeagueId ? String(selectedLeagueId) : null),
-    [getLeagueIdForTeamId, myTeamIdForBoosts, selectedLeagueId],
-  );
-
+    if (!selectedLeagueId || !leagueIndex?.byLeague?.[selectedLeagueId]) return detectedMyTeamIds[0] || null;
+    const leagueTeamIds = new Set((leagueIndex.byLeague[selectedLeagueId] || []).map(team => team.teamId));
+    return detectedMyTeamIds.find(teamId => leagueTeamIds.has(teamId)) || detectedMyTeamIds[0] || null;
+  }, [detectedMyTeamIds, leagueIndex, selectedFixture, selectedSides, selectedLeagueId]);
+  const opponentTeamIdForBoosts = selectedSides?.opponentId ?? null;
+  const myTeamLeagueIdForBoosts = myTeamIdForBoosts ? getLeagueIdForTeamId(myTeamIdForBoosts) : null;
   const primaryOwnedTeamModel = myTeamIdForBoosts ? ownedTeamModels[myTeamIdForBoosts] || null : null;
-
-  // The live team endpoint can be complete before the wallet catalog scan finishes.
-  // Prefer the full wallet collection, but keep a complete owned lineup usable in the
-  // meantime so the first selected fixture does not get stuck behind the sync.
-  const selectedOwnedTeamId = useMemo(() => {
-    const myTeams = new Set(detectedMyTeamIds);
-    if (selectedFixture) {
-      const homeOwned = myTeams.has(selectedFixture.home_team_id);
-      const awayOwned = myTeams.has(selectedFixture.away_team_id);
-      if (homeOwned && !awayOwned) return selectedFixture.home_team_id;
-      if (awayOwned && !homeOwned) return selectedFixture.away_team_id;
-    }
-    return myTeamIdForBoosts;
-  }, [detectedMyTeamIds, myTeamIdForBoosts, selectedFixture]);
-
-  const liveOwnedLineupModel = useMemo(() => {
-    const preferred = selectedOwnedTeamId ? ownedTeamModels[selectedOwnedTeamId] : null;
-    if (preferred?.players?.length >= 5) return preferred;
-
-    const completeOwnedModel = detectedMyTeamIds
-      .map((teamId) => ownedTeamModels[teamId])
-      .find((model) => model?.players?.length >= 5);
-    return completeOwnedModel || preferred || primaryOwnedTeamModel;
-  }, [detectedMyTeamIds, ownedTeamModels, primaryOwnedTeamModel, selectedOwnedTeamId]);
-
-  const liveOwnedLineup = useMemo(
-    () => (liveOwnedLineupModel?.players?.length >= 5 ? liveOwnedLineupModel.players : []),
-    [liveOwnedLineupModel],
-  );
-  const effectiveMySquad = useMemo(() => {
-    if (mySquad.length >= 5) return mySquad;
-    if (liveOwnedLineup.length >= 5) return liveOwnedLineup;
-    if (myTeam.length >= 5) return myTeam;
-    return [];
-  }, [liveOwnedLineup, mySquad, myTeam]);
-  const effectiveMyTeam = useMemo(
-    () => (myTeam.length >= 5 ? myTeam : liveOwnedLineup),
-    [liveOwnedLineup, myTeam],
-  );
+  const selectedOwnedTeamId = myTeamIdForBoosts;
+  const liveOwnedLineupModel = selectedOwnedTeamId ? ownedTeamModels[selectedOwnedTeamId] : null;
+  const liveOwnedSetup = useMemo(() => stepSetupFromModel(liveOwnedLineupModel, verifiedCatalog), [liveOwnedLineupModel, verifiedCatalog]);
+  const liveOwnedLineup = useMemo(() => liveOwnedSetup?.lineup ?? [], [liveOwnedSetup]);
+  const effectiveMySquad = useMemo(() => stepReady ? stepRoster(verifiedCatalog, liveOwnedLineupModel?.availablePlayers || liveOwnedLineup, mySquad) : [], [liveOwnedLineup, liveOwnedLineupModel, mySquad, stepReady, verifiedCatalog]);
+  const effectiveMyTeam = liveOwnedLineup;
   const setupFallbackLabel = mySquad.length >= 5
     ? ''
     : liveOwnedLineup.length >= 5
@@ -1018,7 +755,7 @@ export default function OinkSoccerCalc() {
         : '';
 
   useEffect(() => {
-    if (detectedMyTeamIds.length === 0) {
+    if (!stepReady || detectedMyTeamIds.length === 0) {
       setOwnedTeamModels({});
       return undefined;
     }
@@ -1029,7 +766,7 @@ export default function OinkSoccerCalc() {
       const entries = await Promise.all(
         detectedMyTeamIds.map(async (teamId) => {
           try {
-            return [teamId, await fetchTeamLineup(teamId)];
+            return [teamId, await fetchVerifiedLineup(teamId)];
           } catch (_) {
             return null;
           }
@@ -1046,25 +783,11 @@ export default function OinkSoccerCalc() {
     return () => {
       cancelled = true;
     };
-  }, [activeTab, detectedMyTeamIds, walletSyncMeta.lastSyncedAt]);
+  }, [activeTab, detectedMyTeamIds, fetchVerifiedLineup, stepReady, walletSyncMeta.lastSyncedAt]);
 
-  const oppTeamLeagueIdForBoosts = useMemo(
-    () => getLeagueIdForTeamId(opponentTeamIdForBoosts) || (selectedLeagueId ? String(selectedLeagueId) : null),
-    [getLeagueIdForTeamId, opponentTeamIdForBoosts, selectedLeagueId],
-  );
-
-  const hasLiveMyTeamBoosts = useMemo(() => (
-    myBoostState.source === 'live'
-    && Array.isArray(myBoostState.boosts)
-    && myBoostState.boosts.length > 0
-  ), [myBoostState]);
-
-  const mySimulationBoostContext = useMemo(() => (
-    hasLiveMyTeamBoosts
-      ? selectedFixture && !selectedFixture.game_result ? getBoostStateForFixture(myBoostState, selectedFixture) : myBoostState
-      : createManualFallbackBoostState(myBoost, myBoostApps, myBoostState.fetchError)
-  ), [hasLiveMyTeamBoosts, myBoost, myBoostApps, myBoostState, selectedFixture]);
-
+  const oppTeamLeagueIdForBoosts = opponentTeamIdForBoosts ? getLeagueIdForTeamId(opponentTeamIdForBoosts) : null;
+  const expectedBoostBinding = fixtureBoostBinding(selectedSides, simulationContext?.catalogGeneration, myTeamLeagueIdForBoosts, oppTeamLeagueIdForBoosts);
+  const mySimulationBoostContext = useMemo(() => selectedFixture ? getKnownFixtureBoostState(myBoostState, getFixtureTimeValue(selectedFixture)) : knownLiveBoostState(myBoostState), [myBoostState, selectedFixture]);
   const activeBoostWindows = useMemo(
     () => getActiveBoostWindows(myBoostState),
     [myBoostState],
@@ -1084,30 +807,23 @@ export default function OinkSoccerCalc() {
     return endTime > Date.now() ? endTime : null;
   }, [activeBoostWindows, itemCooldownUntil, myBoostState]);
 
-  const oppBoostContext = useMemo(() => (
-    oppBoostState.source === 'live'
-      ? selectedFixture && !selectedFixture.game_result ? getBoostStateForFixture(oppBoostState, selectedFixture) : oppBoostState
-      : createEmptyTeamBoostState(oppBoostState.fetchError)
-  ), [oppBoostState, selectedFixture]);
+  const oppBoostContext = useMemo(() => selectedFixture ? getKnownFixtureBoostState(oppBoostState, getFixtureTimeValue(selectedFixture)) : null, [oppBoostState, selectedFixture]);
 
   useEffect(() => {
     let cancelled = false;
-    void loadPlayableCatalog()
-      .then((catalog) => {
-        if (!cancelled) {
-          setCatalogSeason(catalog?.season ?? null);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setCatalogSeason(null);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    setVerifiedCatalog(null);
+    setCatalogSeason(null);
+    if (liveSeason !== 19) { setCatalogLoading(false); return undefined; }
+    setCatalogLoading(true);
+    void loadPlayableCatalog({ season: 19 }).then(catalog => {
+      if (cancelled) return;
+      setVerifiedCatalog(catalog);
+      setCatalogSeason(catalog.season);
+    }).catch(() => {
+      if (!cancelled) setVerifiedCatalog(null);
+    }).finally(() => { if (!cancelled) setCatalogLoading(false); });
+    return () => { cancelled = true; };
+  }, [liveSeason]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1228,7 +944,7 @@ export default function OinkSoccerCalc() {
 
   useEffect(() => {
     if (!selectedLeagueId || !fixtureSeason) {
-      setFixtures([]);
+      setSeasonFixtures([]); setFixtures([]);
       setTeamSeasonFixtures([]);
       setSelectedFixtureKey('');
       return;
@@ -1314,7 +1030,7 @@ export default function OinkSoccerCalc() {
   }, [detectedMyTeamIds, fixtureRounds, fixtureSeason, getLeagueIdForTeamId, selectedLeagueId]);
 
   useEffect(() => {
-    if (activeTab !== 'season' || !selectedLeagueId || !fixtureSeason) {
+    if (!stepReady || activeTab !== 'season' || !selectedLeagueId || !fixtureSeason) {
       return undefined;
     }
 
@@ -1358,7 +1074,7 @@ export default function OinkSoccerCalc() {
       const loadedEntries = await Promise.all(
         teamIds.map(async (teamId) => {
           try {
-            const lineup = await fetchTeamLineup(teamId);
+            const lineup = await fetchVerifiedLineup(teamId);
             return [teamId, lineup];
           } catch (error) {
             return [teamId, { fetchError: getErrorMessage(error, 'Lineup unavailable.') }];
@@ -1393,74 +1109,26 @@ export default function OinkSoccerCalc() {
     return () => {
       cancelled = true;
     };
-  }, [activeTab, fixtureRounds, fixtureSeason, selectedLeagueId]);
+  }, [activeTab, fetchVerifiedLineup, fixtureRounds, fixtureSeason, selectedLeagueId, stepReady]);
 
   useEffect(() => {
     let cancelled = false;
-
+    setLoadedBoostBinding(''); setMyBoostState(TEAM_BOOST_STATE_EMPTY); setOppBoostState(TEAM_BOOST_STATE_EMPTY);
+    if (!stepReady || !myTeamIdForBoosts || !myTeamLeagueIdForBoosts) return undefined;
+    if (selectedFixture && !expectedBoostBinding) return undefined;
+    const safeFetch = (teamId, leagueId) => fetchTeamBoostState({ teamId, leagueId, season: 19 }).catch(error => createEmptyTeamBoostState(getErrorMessage(error, 'Boost check unavailable.')));
     const loadBoostStates = async () => {
-      const myFallback = createManualFallbackBoostState(myBoost, myBoostApps);
-      const oppFallback = createEmptyTeamBoostState();
-
-      const canFetchMyTeam = Boolean(myTeamIdForBoosts && myTeamLeagueIdForBoosts);
-      const canFetchOppTeam = Boolean(opponentTeam.length > 0 && opponentTeamIdForBoosts && oppTeamLeagueIdForBoosts);
-
-      if (!canFetchMyTeam && !canFetchOppTeam) {
-        if (!cancelled) {
-          setMyBoostState(myFallback);
-          setOppBoostState(oppFallback);
-          setBoostOpponentId(opponentTeamIdForBoosts);
-        }
-        return;
-      }
-
-      try {
-        const season = await fetchCurrentSeason();
-
-        const myStatePromise = canFetchMyTeam
-          ? fetchTeamBoostState({
-            teamId: myTeamIdForBoosts,
-            leagueId: myTeamLeagueIdForBoosts,
-            season,
-          }).catch((error) => createManualFallbackBoostState(myBoost, myBoostApps, getErrorMessage(error)))
-          : Promise.resolve(myFallback);
-
-        const oppStatePromise = canFetchOppTeam
-          ? fetchTeamBoostState({
-            teamId: opponentTeamIdForBoosts,
-            leagueId: oppTeamLeagueIdForBoosts,
-            season,
-          }).catch((error) => createEmptyTeamBoostState(getErrorMessage(error)))
-          : Promise.resolve(oppFallback);
-
-        const [nextMyBoostState, nextOppBoostState] = await Promise.all([myStatePromise, oppStatePromise]);
-        if (cancelled) return;
-        setMyBoostState(nextMyBoostState);
-        setOppBoostState(nextOppBoostState);
-        setBoostOpponentId(opponentTeamIdForBoosts);
-      } catch (error) {
-        if (cancelled) return;
-        const message = getErrorMessage(error);
-        setMyBoostState(createManualFallbackBoostState(myBoost, myBoostApps, message));
-        setOppBoostState(createEmptyTeamBoostState(message));
-        setBoostOpponentId(opponentTeamIdForBoosts);
-      }
+      const [own, opponent] = await Promise.all([
+        safeFetch(myTeamIdForBoosts, myTeamLeagueIdForBoosts),
+        expectedBoostBinding ? safeFetch(opponentTeamIdForBoosts, oppTeamLeagueIdForBoosts) : Promise.resolve(TEAM_BOOST_STATE_EMPTY),
+      ]);
+      if (cancelled) return;
+      setMyBoostState(own); setOppBoostState(opponent);
+      if (expectedBoostBinding && knownLiveBoostState(own) && knownLiveBoostState(opponent)) setLoadedBoostBinding(expectedBoostBinding);
     };
-
     void loadBoostStates();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    myBoost,
-    myBoostApps,
-    myTeamIdForBoosts,
-    myTeamLeagueIdForBoosts,
-    opponentTeam.length,
-    opponentTeamIdForBoosts,
-    oppTeamLeagueIdForBoosts,
-  ]);
+    return () => { cancelled = true; };
+  }, [stepReady, selectedFixture, expectedBoostBinding, fixtureBoostRevision, myTeamIdForBoosts, myTeamLeagueIdForBoosts, opponentTeamIdForBoosts, oppTeamLeagueIdForBoosts]);
 
   const saveToDb = useCallback((overrides = {}) => {
     saveCalculatorState({
@@ -1502,14 +1170,14 @@ export default function OinkSoccerCalc() {
     applyState = true,
     save = true,
   } = {}) => {
-    if (detectedMyTeamIds.length === 0 || squad.length === 0) {
+    if (!stepReady || detectedMyTeamIds.length === 0 || squad.length === 0) {
       return { nextSquad: squad, nextTeam: team, livePlayers: [], refreshedCount: 0 };
     }
 
     const liveLineups = await Promise.all(
       detectedMyTeamIds.map(async (teamId) => {
         try {
-          const lineup = await fetchTeamLineup(teamId);
+          const lineup = await fetchVerifiedLineup(teamId);
           return lineup.availablePlayers || lineup.players || [];
         } catch (_) {
           return [];
@@ -1534,12 +1202,12 @@ export default function OinkSoccerCalc() {
     }
 
     return { nextSquad, nextTeam, livePlayers, refreshedCount: livePlayers.length };
-  }, [detectedMyTeamIds, mySquad, myTeam, saveToDb]);
+  }, [detectedMyTeamIds, fetchVerifiedLineup, mySquad, myTeam, saveToDb, stepReady]);
 
   const handleSyncWalletAssets = useCallback(async (addressesOverride = connectedAddresses) => {
     const requestedAddresses = Array.isArray(addressesOverride) ? addressesOverride : connectedAddresses;
     const addressesToSync = Array.from(new Set(requestedAddresses.filter(Boolean)));
-    if (addressesToSync.length === 0 || walletSyncing) {
+    if (!stepReady || addressesToSync.length === 0 || walletSyncing) {
       return;
     }
 
@@ -1559,7 +1227,7 @@ export default function OinkSoccerCalc() {
       for (let attempt = 0; attempt <= WALLET_SYNC_RETRY_DELAYS_MS.length; attempt += 1) {
         try {
           [catalogPayload, heldAssetBalances] = await Promise.all([
-            loadPlayableCatalog(),
+            Promise.resolve(verifiedCatalog),
             fetchHeldAssetBalancesForAddresses(addressesToSync),
           ]);
           lastError = null;
@@ -1572,6 +1240,7 @@ export default function OinkSoccerCalc() {
         }
       }
       if (lastError) throw lastError;
+      if (walletSyncRunRef.current !== syncRun || currentGenerationRef.current !== verifiedCatalog.catalogGeneration) return;
 
       const catalogByAssetId = catalogPayload?.assets || {};
       const heldAssetIds = new Set(heldAssetBalances.keys());
@@ -1607,6 +1276,7 @@ export default function OinkSoccerCalc() {
         // Wallet data is already usable when the optional lineup refresh fails.
       });
     } catch (error) {
+      if (walletSyncRunRef.current !== syncRun) return;
       const updatedMeta = {
         ...nextMeta,
         lastError: error instanceof Error ? error.message : 'Wallet sync failed',
@@ -1614,9 +1284,9 @@ export default function OinkSoccerCalc() {
       setWalletSyncMeta(updatedMeta);
       saveToDb({ walletSyncMeta: updatedMeta });
     } finally {
-      setWalletSyncing(false);
+      if (walletSyncRunRef.current === syncRun) setWalletSyncing(false);
     }
-  }, [connectedAddresses, mySquad, myTeam, refreshOwnedTeamInjuries, saveToDb, walletSyncMeta, walletSyncing]);
+  }, [connectedAddresses, mySquad, myTeam, refreshOwnedTeamInjuries, saveToDb, stepReady, verifiedCatalog, walletSyncMeta, walletSyncing]);
 
   useEffect(() => {
     if (detectedMyTeamIds.length === 0 || mySquad.length === 0) return;
@@ -1641,30 +1311,32 @@ export default function OinkSoccerCalc() {
   }, [detectedMyTeamIds, refreshOwnedTeamInjuries, mySquad, mySquad.length, myTeam, saveToDb]);
 
   useEffect(() => {
-    if (!connectedAddressKey) {
+    if (!stepReady || !connectedAddressKey) {
       autoSyncedAddressKeyRef.current = '';
       setHeldItems(EMPTY_HELD_ITEMS);
       return;
     }
 
-    if (walletSyncing || autoSyncedAddressKeyRef.current === connectedAddressKey) {
+    if (walletSyncing || autoSyncedAddressKeyRef.current === `${connectedAddressKey}:${verifiedCatalog.catalogGeneration}`) {
       return;
     }
 
-    autoSyncedAddressKeyRef.current = connectedAddressKey;
+    autoSyncedAddressKeyRef.current = `${connectedAddressKey}:${verifiedCatalog.catalogGeneration}`;
     void handleSyncWalletAssets(connectedAddresses);
-  }, [connectedAddressKey, connectedAddresses, handleSyncWalletAssets, walletSyncing]);
+  }, [connectedAddressKey, connectedAddresses, handleSyncWalletAssets, stepReady, verifiedCatalog, walletSyncing]);
 
   const importOpponentFromInput = useCallback(async (teamInput, { quiet = false } = {}) => {
-    if (importingTeamUrl) return;
-
+    if (importingTeamUrl || !stepReady) { setUploadStatus({ tone: 'error', message: STEP_NOT_READY }); return; }
+    const expectedGeneration = verifiedCatalog.catalogGeneration;
     setImportingTeamUrl(true);
     if (!quiet) {
       setUploadStatus({ tone: 'info', message: 'Fetching opponent lineup from Lost Pigs API...' });
     }
 
     try {
-      const imported = await importOpponentFromTeamInput(teamInput);
+      if (!stepReady) throw new Error(STEP_NOT_READY);
+      const imported = await importOpponentFromTeamInput(teamInput, { season: 19, catalog: verifiedCatalog });
+      if (currentGenerationRef.current !== expectedGeneration) return;
       const nextFormation = imported.formationKey && FORMATIONS[imported.formationKey]
         ? imported.formationKey
         : oppForm;
@@ -1689,6 +1361,7 @@ export default function OinkSoccerCalc() {
         });
       }
     } catch (err) {
+      if (currentGenerationRef.current !== expectedGeneration) return;
       setImportedOpponentTeamId(null);
       setOpponentLineupMeta({ isDefaultLineup: false });
       setOppTactics(DEFAULT_TACTICS);
@@ -1699,23 +1372,21 @@ export default function OinkSoccerCalc() {
         message: err instanceof Error ? err.message : 'Team import failed.',
       });
     } finally {
-      setImportingTeamUrl(false);
+      if (currentGenerationRef.current === expectedGeneration) setImportingTeamUrl(false);
     }
-  }, [importingTeamUrl, oppForm, saveToDb]);
+  }, [importingTeamUrl, oppForm, saveToDb, stepReady, verifiedCatalog]);
 
   const handleSelectFixture = useCallback(async (fixture, { quiet = false } = {}) => {
     if (!fixture) return;
-    const myTeams = new Set(detectedMyTeamIds);
-    const isHome = myTeams.has(fixture.home_team_id);
-    const isAway = myTeams.has(fixture.away_team_id);
-    const opponentId = isHome
-      ? fixture.away_team_id
-      : isAway
-        ? fixture.home_team_id
-        : fixture.away_team_id;
-    const nextHomeAdvantage = isAway ? 'away' : 'home';
-
-    setSelectedFixtureKey(fixture.game_key || '');
+    const sides = resolveFixtureSides(fixture, detectedMyTeamIds);
+    if (!sides || !stepReady || importingTeamUrl) {
+      setSelectedFixtureKey(''); setImportedOpponentTeamId(null); setOpponentTeam([]); setLoadedBoostBinding('');
+      setUploadStatus({ tone: 'error', message: !stepReady ? STEP_NOT_READY : 'Select a fixture with exactly one of your teams.' });
+      return;
+    }
+    const { opponentId, myHome } = sides;
+    const nextHomeAdvantage = myHome ? 'home' : 'away';
+    setSelectedFixtureKey(fixture.game_key || ''); setImportedOpponentTeamId(null); setOpponentTeam([]); setLoadedBoostBinding(''); setFixtureBoostRevision(n => n + 1);
     setHomeAdvantage(nextHomeAdvantage);
     setUploadStatus(null);
     setActiveTab('matchup');
@@ -1729,7 +1400,7 @@ export default function OinkSoccerCalc() {
     }
 
     await importOpponentFromInput(opponentId, { quiet: true });
-  }, [detectedMyTeamIds, importOpponentFromInput, saveToDb]);
+  }, [detectedMyTeamIds, importOpponentFromInput, importingTeamUrl, saveToDb, stepReady]);
 
   const handleFormChange = (type, val) => {
     if (type === 'my') {
@@ -1741,23 +1412,6 @@ export default function OinkSoccerCalc() {
     }
   };
 
-  const handleRoleChange = (player, role, teamType) => {
-    const isMySide = teamType === 'myTeam' || teamType === 'mySquad';
-    const normalizeRole = role === 'none' ? '' : role;
-
-    if (isMySide) {
-      const nextSquad = mySquad.map((item) => item.id === player.id ? { ...item, role: normalizeRole } : item);
-      const nextTeam = myTeam.map((item) => item.id === player.id ? { ...item, role: normalizeRole } : item);
-      setMySquad(nextSquad);
-      setMyTeam(nextTeam);
-      saveToDb({ mySquad: nextSquad, myTeam: nextTeam });
-      return;
-    }
-
-    const nextOpponent = opponentTeam.map((item) => item.id === player.id ? { ...item, role: normalizeRole } : item);
-    setOpponentTeam(nextOpponent);
-    saveToDb({ opponentTeam: nextOpponent });
-  };
 
   const handleCancelEdit = () => {
     setEditingId(null);
@@ -1822,155 +1476,53 @@ export default function OinkSoccerCalc() {
     }
   }, [mySquad, myTeam, opponentTeam, saveToDb]);
 
-  const getCombinations = useCallback((arr, k) => {
-    if (k === 0) return [[]];
-    if (arr.length === 0) return [];
-    const [first, ...rest] = arr;
-    const withFirst = getCombinations(rest, k - 1).map(c => [first, ...c]);
-    const withoutFirst = getCombinations(rest, k);
-    return [...withFirst, ...withoutFirst];
-  }, []);
-
-  const buildSettingsCandidates = useCallback(() => {
-    const pools = { GK: [], DF: [], MF: [], FW: [] };
-    effectiveMySquad.forEach((player) => (player.positions?.length ? player.positions : [player.pos]).forEach((pos) => pools[pos]?.push(player)));
-    Object.keys(pools).forEach((pos) => { pools[pos] = pools[pos].sort((a, b) => roughPlayerValue(b) - roughPlayerValue(a)).slice(0, 8); });
-    const tactics = ['low', 'medium', 'high'].flatMap((press) => ['slow', 'normal', 'fast'].flatMap((tempo) => ['deep', 'normal', 'high'].map((lineHeight) => ({ press, tempo, lineHeight }))));
-    const candidates = [];
-    Object.entries(FORMATIONS).forEach(([formation, { structure }]) => {
-      const combos = Object.entries(structure).map(([pos, count]) => getCombinations(pools[pos], count));
-      const lineups = [];
-      const walk = (index, chosen) => {
-        if (index === combos.length) {
-          if (new Set(chosen.map((p) => String(p.assetId || p.id))).size === chosen.length) lineups.push(chosen);
-          return;
-        }
-        combos[index].forEach((players) => walk(index + 1, [...chosen, ...players]));
-      };
-      walk(0, []);
-      const seen = new Set();
-      lineups.sort((a, b) => b.reduce((sum, p) => sum + roughPlayerValue(p), 0) - a.reduce((sum, p) => sum + roughPlayerValue(p), 0));
-      const unique = lineups.filter((lineup) => { const key = lineup.map((p) => String(p.assetId || p.id)).sort().join('|'); if (seen.has(key)) return false; seen.add(key); return true; });
-      const shortlist = unique.slice(0, 3);
-      effectiveMySquad.forEach((player) => {
-        if (shortlist.length >= 8 || shortlist.some((lineup) => lineup.some((p) => String(p.assetId || p.id) === String(player.assetId || player.id)))) return;
-        const alternative = unique.find((lineup) => lineup.some((p) => String(p.assetId || p.id) === String(player.assetId || player.id)));
-        if (alternative) shortlist.push(alternative);
-      });
-      shortlist.forEach((players, lineupIndex) => {
-        const assigned = assignLineupPositions(players, structure);
-        const tacticShortlist = lineupIndex < 3 ? tactics : tactics.filter((_, index) => (index + Math.floor(index / 3) + lineupIndex) % 3 === 0);
-        tacticShortlist.forEach((tactic) => {
-          [0, 1].forEach((roleOffset) => {
-            const lineup = candidateRoles(assigned, tactic, roleOffset);
-            getSetPieceCandidates(lineup).slice(1, 3).forEach((setPieceTaker) => {
-              candidates.push({ formation, lineup, tactics: { ...tactic, setPieceTaker } });
-            });
-          });
-        });
-      });
-    });
-    return candidates;
-  }, [effectiveMySquad, getCombinations]);
-
   const setupCacheRef = useRef(null);
-  if (!setupCacheRef.current) setupCacheRef.current = createSimulationCache(16, {
-    storage: getSimulationSessionStorage(), storageKey: 'oink-setup-sim-v2',
-    shouldPersist: (entry) => Boolean(entry.suggestions),
-    serialize: (entry) => ({ screening: {}, finalists: {}, suggestions: entry.suggestions }),
-  });
-  const setupReady = shouldRunSetupAnalysis({ activeTab, squadCount: effectiveMySquad.length, opponentCount: opponentTeam.length, fixture: selectedFixture, importing: importingTeamUrl, ownedTeamIds: detectedMyTeamIds, importedOpponentId: importedOpponentTeamId, boostOpponentId });
+  if (!setupCacheRef.current) setupCacheRef.current = createSimulationCache(16, { storage: getSimulationSessionStorage(), storageKey: 'oink-s19-step-setup-v2' });
+  const opponentSetup = useMemo(() => stepSetupFromModel({ formationKey: oppForm, players: opponentTeam, tactics: oppTactics, isDefaultLineup: opponentLineupMeta.isDefaultLineup }, verifiedCatalog), [oppForm, opponentTeam, oppTactics, opponentLineupMeta.isDefaultLineup, verifiedCatalog]);
+  const setupReady = stepReady && Boolean(liveOwnedSetup && opponentSetup) && shouldRunSetupAnalysis({ activeTab, squadCount: effectiveMySquad.length, opponentCount: opponentTeam.length, fixture: selectedFixture, importing: importingTeamUrl, ownedTeamIds: detectedMyTeamIds, importedOpponentId: importedOpponentTeamId, ownedLineupTeamId: liveOwnedLineupModel?.teamId, expectedBoostBinding, loadedBoostBinding, myBoostState: mySimulationBoostContext, opponentBoostState: oppBoostContext });
+  const setupKey = useMemo(() => setupReady ? JSON.stringify({ search: STEP_SEARCH_VERSION, engineCommit: STEP_ENGINE_COMMIT, engineProfile: STEP_ENGINE_PROFILE, ...simulationContext, fixture: selectedSides, boostBinding: expectedBoostBinding, squad: effectiveMySquad, baseline: liveOwnedSetup, opponent: opponentSetup, myHome: selectedSides.myHome, boosts: engineBoosts(mySimulationBoostContext, DR_DECAY, DR_MIN), opponentBoosts: engineBoosts(oppBoostContext, DR_DECAY, DR_MIN), budgets: [256, 24, 8, 192, 8119] }) : '', [setupReady, simulationContext, selectedSides, expectedBoostBinding, effectiveMySquad, liveOwnedSetup, opponentSetup, mySimulationBoostContext, oppBoostContext]);
+  const publishedSetupKey = useRef('');
   useEffect(() => {
     if (!setupReady) {
-      setAutoSuggestions({}); setAutoProgress('Loading opponent lineup and boost state…'); setAutoAnalyzing(activeTab === 'matchup' && Boolean(selectedFixture) && !selectedFixture.game_result); return undefined;
+      publishedSetupKey.current = ''; setAutoSuggestions({}); setAutoError(!stepReady ? STEP_NOT_READY : selectedFixture && !selectedSides ? 'Select a fixture with exactly one of your teams.' : (myBoostState.fetchError || oppBoostState.fetchError || (loadedBoostBinding && loadedBoostBinding === expectedBoostBinding && (!mySimulationBoostContext || !oppBoostContext))) ? 'Live boost state unavailable. Refresh the fixture before forecasting.' : '');
+      setAutoProgress(stepReady ? 'Loading verified lineups and boost state…' : ''); setAutoAnalyzing(false); return undefined;
     }
-    const opponentPlayers = opponentTeam.every((player) => player.selectedPosition) ? opponentTeam : assignLineupPositions(opponentTeam, FORMATIONS[oppForm].structure);
-    const opponent = engineLineup(opponentPlayers, oppForm, oppTactics, engineBoosts(oppBoostContext, DR_DECAY, DR_MIN));
-    const myHome = homeAdvantage === 'home';
-    const boosts = engineBoosts(mySimulationBoostContext, DR_DECAY, DR_MIN);
-    const cacheKey = setupSimulationKey({ squad: effectiveMySquad, opponent, myHome, boosts });
-    let entry = setupCacheRef.current.get(cacheKey);
-    if (!entry) {
-      entry = { screening: {}, finalists: {}, suggestions: null };
-      setupCacheRef.current.set(cacheKey, entry);
+    const controller = new AbortController();
+    const { signal } = controller;
+    publishedSetupKey.current = ''; setAutoError(''); setAutoSuggestions({});
+    const cached = setupCacheRef.current.get(setupKey);
+    if (cached) {
+      publishedSetupKey.current = setupKey; setAutoSuggestions(cached); setAutoProgress(''); setAutoAnalyzing(false); return undefined;
     }
-    setAutoError('');
-    if (entry.suggestions) {
-      setAutoSuggestions(entry.suggestions); setAutoProgress(''); setAutoAnalyzing(false);
-      return undefined;
-    }
-    let worker;
-    setAutoSuggestions({}); setAutoProgress('Preparing candidates…'); setAutoAnalyzing(true);
-    const timeoutId = window.setTimeout(() => {
-      const candidates = buildSettingsCandidates();
-      if (!candidates.length) { setAutoAnalyzing(false); return; }
-      const makeJob = (candidate, key, trials, seed) => {
-        const own = engineLineup(candidate.lineup, candidate.formation, candidate.tactics, boosts);
-        return { key: String(key), request: { home: myHome ? own : opponent, away: myHome ? opponent : own, myHome, trials, seed, scenarios: [{ key: 'baseline', boosts }] } };
-      };
-      worker = new Worker(new URL('./lib/simulationWorker.js', import.meta.url), { type: 'module' });
-      let stage = 'screening';
-      let jobs = candidates.map((candidate, index) => makeJob(candidate, index, 200, 8119));
-      const scoreJobs = (records) => Object.values(records).flatMap(({ key, results: rows }) => {
-        const row = rows[0];
-        const candidate = candidates[Number(key)];
-        return row?.trials && candidate ? [{ key, candidate, row, value: (3 * row.wins + row.draws) / row.trials }] : [];
-      }).sort((a, b) => b.value - a.value);
-      const fail = (message) => { setAutoError(message); setAutoAnalyzing(false); worker.terminate(); };
-      const dispatch = () => {
-        const records = entry[stage];
-        const pending = pendingSimulationJobs(jobs, records);
-        if (pending.length) {
-          setAutoProgress(`${stage === 'screening' ? 'Screening' : 'Checking finalists'} ${jobs.length - pending.length}/${jobs.length}`);
-          worker.postMessage({ baseUrl: new URL(import.meta.env.BASE_URL, window.location.href).href, jobs: pending });
-          return;
-        }
-        if (stage === 'screening') {
-          const counts = {};
-          const finalists = scoreJobs(entry.screening).filter(({ candidate }) => { counts[candidate.formation] = (counts[candidate.formation] || 0) + 1; return counts[candidate.formation] <= 3; });
-          if (!finalists.length) { fail('No valid setup simulations were returned.'); return; }
-          stage = 'finalists';
-          jobs = finalists.map(({ candidate, key }) => makeJob(candidate, key, 5000, 1729));
-          dispatch();
-          return;
-        }
+    setAutoProgress('Preparing candidates…'); setAutoAnalyzing(true);
+    const timeoutId = window.setTimeout(async () => {
+      try {
+        const candidates = buildStepCandidates({ ...simulationContext, squad: effectiveMySquad, baseline: liveOwnedSetup, signal });
+        if (!candidates.length) throw new Error('The verified squad cannot fill a five-player formation.');
+        const poolRunner = makeStepPoolRunner({ createPool: createSimulationPool, baseUrl: new URL(import.meta.env.BASE_URL, window.location.href).href, onProgress: ({ stage, finished, total }) => setAutoProgress(`${stage === 'screening' ? 'Screening' : 'Checking finalists'} ${finished}/${total}`) });
+        const runner = batch => poolRunner({ ...batch, jobs: batch.jobs.map(job => ({ ...job, request: makeStepRequest({ ...job.request, fixtureIdentity: selectedSides }) })) });
+        const ranking = await rankStepCandidates({ ...simulationContext, candidates, baseline: liveOwnedSetup, opponent: opponentSetup, myHome: selectedSides.myHome, boosts: engineBoosts(mySimulationBoostContext, DR_DECAY, DR_MIN), opponentBoosts: engineBoosts(oppBoostContext, DR_DECAY, DR_MIN), toEngineLineup: engineLineup, runner, signal });
+        if (signal.aborted) return;
         const results = {};
-        scoreJobs(entry.finalists).forEach(({ candidate, row }) => {
+        ranking.finalists.forEach(({ candidate, summary: row }) => {
           if (results[candidate.formation]) return;
-          results[candidate.formation] = { ...candidate, win: 100 * row.wins / row.trials, draw: 100 * row.draws / row.trials, loss: 100 * row.losses / row.trials, myxG: row.goalsFor / row.trials, oppxG: row.goalsAgainst / row.trials };
+          results[candidate.formation] = { ...candidate, win: 100 * row.wins / row.trials, draw: 100 * row.draws / row.trials, loss: 100 * row.losses / row.trials, myxG: row.goalsFor / row.trials, oppxG: row.goalsAgainst / row.trials, trials: row.trials, winInterval95: row.winInterval95, expectedPoints: row.expectedPoints };
         });
-        entry.suggestions = results;
-        setupCacheRef.current.set(cacheKey, entry, { persist: true });
-        setAutoSuggestions(results); setAutoAnalyzing(false); worker.terminate();
-      };
-      worker.onmessage = ({ data }) => {
-        if (data.error) { fail(data.error); return; }
-        if (data.completed && validSimulationJob(data.completed)) {
-          entry[stage][data.completed.key] = data.completed;
-          setupCacheRef.current.set(cacheKey, entry);
-        }
-        if (!data.batchResults) {
-          if (data.progress === data.total || data.progress % 20 === 0) setAutoProgress(`${stage === 'screening' ? 'Screening' : 'Checking finalists'} ${Object.keys(entry[stage]).length}/${jobs.length}`);
-          return;
-        }
-        if (data.batchResults.some((job) => !validSimulationJob(job))) { fail('A candidate simulation failed; try selecting the fixture again.'); return; }
-        data.batchResults.forEach((job) => { entry[stage][job.key] = job; });
-        setupCacheRef.current.set(cacheKey, entry);
-        dispatch();
-      };
-      worker.onerror = () => fail('Setup simulation failed; try selecting the fixture again.');
-      dispatch();
+        setupCacheRef.current.set(setupKey, results, { persist: true }); publishedSetupKey.current = setupKey;
+        setAutoSuggestions(results); setAutoProgress(''); setAutoAnalyzing(false);
+      } catch (error) { if (!signal.aborted) { setAutoError(error.message || 'Setup simulation failed.'); setAutoAnalyzing(false); } }
     }, 120);
-    return () => { window.clearTimeout(timeoutId); worker?.terminate(); };
-  }, [activeTab, setupReady, buildSettingsCandidates, effectiveMySquad, opponentTeam, selectedFixture, oppForm, oppTactics, oppBoostContext, homeAdvantage, mySimulationBoostContext]);
+    return () => { window.clearTimeout(timeoutId); controller.abort(); };
+  }, [setupReady, setupKey, stepReady, simulationContext, effectiveMySquad, liveOwnedSetup, opponentSetup, selectedSides, selectedFixture, myBoostState.fetchError, oppBoostState.fetchError, loadedBoostBinding, expectedBoostBinding, mySimulationBoostContext, oppBoostContext]);
 
   const tabItems = useMemo(() => ([
-    { key: 'upcoming', icon: '📅', label: 'Upcoming' },
-    { key: 'matchup', icon: '⚽', label: 'Setup' },
-    { key: 'season', icon: '📈', label: 'Season' },
+    { key: 'squad', label: 'Squad' },
+    { key: 'upcoming', label: 'Upcoming' },
+    { key: 'matchup', label: 'Matchup' },
+    { key: 'season', label: 'Season' },
   ]), []);
 
-  const activeSuggestions = autoSuggestions;
+  const activeSuggestions = useMemo(() => publishedSetupKey.current === setupKey ? autoSuggestions : {}, [autoSuggestions, setupKey]);
 
   const activeSuggestionList = useMemo(() => (
     Object.values(activeSuggestions)
@@ -2013,7 +1565,7 @@ export default function OinkSoccerCalc() {
   // cover the fixture. Keep the fingerprint with the results to prevent stale
   // forecasts from being reused after lineups or fixtures change.
   const seasonEngineJobs = useMemo(() => {
-    if (seasonPredictionLoading) return [];
+    if (!stepReady || seasonPredictionLoading) return [];
     const mine = new Set(detectedMyTeamIds);
     const itemDefs = getHeldPerformanceItems(heldItems);
     const fixtures = [...new Map([...seasonFixtures, ...teamSeasonFixtures].filter((f) => !f.game_result && !f.cup_bye && f.game_key).map((f) => [String(f.game_key), f])).values()];
@@ -2022,53 +1574,56 @@ export default function OinkSoccerCalc() {
       const buildTeam = (teamId) => {
         const model = ownedTeamModels[teamId]?.players?.length >= 5 ? ownedTeamModels[teamId] : seasonTeams[teamId];
         if (!model?.players || model.players.length !== 5) return null;
-        const formation = FORMATIONS[model.formationKey] ? model.formationKey : 'Pyramid';
-        const players = model.players.every((player) => player.selectedPosition) ? model.players : assignLineupPositions(model.players, FORMATIONS[formation].structure);
-        return engineLineup(players, formation, normalizeTactics(model.tactics), engineBoosts(getBoostStateForFixture(seasonBoosts[teamId], fixture), DR_DECAY, DR_MIN));
+        const setup = stepSetupFromModel(model, verifiedCatalog);
+        if (!setup) return null;
+        const boostState = getKnownFixtureBoostState(seasonBoosts[teamId], getFixtureTimeValue(fixture));
+        if (!boostState) return null;
+        return engineLineup(setup.lineup, setup.formation, setup.tactics, engineBoosts(boostState, DR_DECAY, DR_MIN));
       };
       const home = buildTeam(fixture.home_team_id);
       const away = buildTeam(fixture.away_team_id);
       if (!home || !away) return [];
       const id = String(fixture.game_key);
-      const baseline = { key: id, request: { home, away, myHome: true, trials: 1000, seed: 1729, scenarios: [{ key: 'baseline', boosts: home.item_boosts }] } };
+      const fixtureIdentity = { fixtureKey: id, homeTeamId: String(fixture.home_team_id), awayTeamId: String(fixture.away_team_id) };
+      const baseline = { key: id, request: makeStepRequest({ ...simulationContext, fixtureIdentity, home, away, myHome: true, trials: 1000, seed: 1729, scenarios: [{ key: 'baseline', boosts: home.item_boosts }] }) };
       const myHome = mine.has(fixture.home_team_id);
       if (myHome === mine.has(fixture.away_team_id)) return [baseline];
       const ownBoosts = (myHome ? home : away).item_boosts;
-      const exactEffectiveness = Math.max(0, Math.min(100, Number(myBoostState.effectivenessPct ?? 100)));
-      const levels = [...new Set([0, 25, 50, 75, 100, exactEffectiveness])];
+      const ownId = myHome ? fixture.home_team_id : fixture.away_team_id;
+      const levels = teamItemEffectivenessLevels(seasonBoosts, ownId);
       const scenarios = [{ key: 'baseline', boosts: ownBoosts }, ...itemDefs.flatMap((item) => levels.map((effectivenessPct) => ({ key: `${item.boostKey}:${effectivenessPct}`, boosts: engineBoosts(createPlannedItemBoostState({ boostKey: item.boostKey, effectivenessPct }), DR_DECAY, DR_MIN) })))];
       const jobs = [];
       for (let index = 0; index < scenarios.length; index += 10) {
-        jobs.push({ key: `own:${id}:${index}`, request: { home, away, myHome, trials: 1000, seed: 1729, scenarios: scenarios.slice(index, index + 10) } });
+        jobs.push({ key: `own:${id}:${index}`, request: makeStepRequest({ ...simulationContext, fixtureIdentity, home, away, myHome, trials: 1000, seed: 1729, scenarios: scenarios.slice(index, index + 10) }) });
       }
       if (firstOwned.has(id)) {
-        const ownId = myHome ? fixture.home_team_id : fixture.away_team_id;
         const model = ownedTeamModels[ownId]?.players?.length >= 5 ? ownedTeamModels[ownId] : seasonTeams[ownId];
-        const formation = FORMATIONS[model?.formationKey] ? model.formationKey : 'Pyramid';
-        const current = model.players.every((p) => p.selectedPosition) ? model.players : assignLineupPositions(model.players, FORMATIONS[formation].structure);
+        const setup = stepSetupFromModel(model, verifiedCatalog);
+        if (!setup) return [...jobs, baseline];
+        const { formation, lineup: current } = setup;
         const identity = (p) => String(p.assetId || p.id);
         const selected = new Set(current.map(identity));
-        current.forEach((out) => effectiveMySquad.forEach((candidate) => {
+        current.forEach((out) => stepRoster(verifiedCatalog, model.availablePlayers || current, mySquad).forEach((candidate) => {
           const pos = out.selectedPosition || out.pos;
           if (selected.has(identity(candidate)) || !(candidate.positions?.length ? candidate.positions : [candidate.pos]).includes(pos)) return;
-          const replacement = { ...candidate, selectedPosition: pos, role: isEligibleForRole({ ...candidate, selectedPosition: pos }, out.role) ? out.role : '' };
+          const replacement = { ...candidate, selectedPosition: pos, slotIndex: out.slotIndex, role: stepEligibleRoles(formation, pos).includes(out.role || '') ? out.role : '' };
           const players = current.map((p) => identity(p) === identity(out) ? replacement : p);
           const tactics = normalizeTactics(model.tactics);
           if (String(tactics.setPieceTaker) === String(out.id)) tactics.setPieceTaker = '';
           const ownLineup = engineLineup(players, formation, tactics, ownBoosts);
-          jobs.push({ key: `swap:${id}:${jobs.length}`, swap: { fixture: id, out: out.name, candidate: candidate.name }, request: { home: myHome ? ownLineup : home, away: myHome ? away : ownLineup, myHome, trials: 1000, seed: 1729, scenarios: [{ key: 'baseline', boosts: ownBoosts }] } });
+          jobs.push({ key: `swap:${id}:${jobs.length}`, swap: { fixture: id, out: out.name, candidate: candidate.name }, request: makeStepRequest({ ...simulationContext, fixtureIdentity, home: myHome ? ownLineup : home, away: myHome ? away : ownLineup, myHome, trials: 1000, seed: 1729, scenarios: [{ key: 'baseline', boosts: ownBoosts }] }) });
         }));
       }
       return [...jobs, baseline];
     });
-  }, [seasonPredictionLoading, seasonFixtures, teamSeasonFixtures, seasonTeams, ownedTeamModels, seasonBoosts, detectedMyTeamIds, heldItems, myBoostState.effectivenessPct, effectiveMySquad]);
-  const seasonEngineFingerprint = JSON.stringify(seasonEngineJobs);
+  }, [seasonPredictionLoading, seasonFixtures, teamSeasonFixtures, seasonTeams, ownedTeamModels, seasonBoosts, detectedMyTeamIds, heldItems, mySquad, simulationContext, stepReady, verifiedCatalog]);
+  const seasonEngineFingerprint = JSON.stringify(seasonEngineJobs.map(job => [job.key, stepSimulationFingerprint(job.request)]));
   const seasonEngineJobEntries = useMemo(() => (
-    seasonEngineJobs.map((job) => ({ ...job, cacheKey: JSON.stringify({ key: job.key, request: job.request }) }))
+    seasonEngineJobs.map((job) => ({ ...job, cacheKey: JSON.stringify({ key: job.key, fingerprint: stepSimulationFingerprint(job.request) }) }))
   ), [seasonEngineJobs]);
   const seasonCacheRef = useRef(null);
   if (!seasonCacheRef.current) seasonCacheRef.current = createSimulationCache(128, {
-    storage: getSimulationSessionStorage(), storageKey: 'oink-season-sim-v4',
+    storage: getSimulationSessionStorage(), storageKey: 'oink-s19-season-step-v3',
   });
   const seasonPoolRef = useRef(null);
   const completedSeasonFingerprint = useRef('');
@@ -2120,7 +1675,7 @@ export default function OinkSoccerCalc() {
   }, [activeTab, seasonEngineFingerprint, seasonEngineJobEntries, seasonEngineJobs]);
   const seasonEngineResults = useMemo(() => seasonEngine.fingerprint === seasonEngineFingerprint ? seasonEngine.results : {}, [seasonEngine, seasonEngineFingerprint]);
   const ownSimulationIndex = useMemo(() => indexOwnResults(seasonEngineResults), [seasonEngineResults]);
-  const simulatedFixture = useCallback((fixture, own, boostKey = '', effectiveness = 100) => fixtureProjection(seasonEngineResults, ownSimulationIndex, String(fixture.game_key), own, boostKey, effectiveness), [seasonEngineResults, ownSimulationIndex]);
+  const simulatedFixture = useCallback((fixture, own, boostKey = '', effectiveness) => fixtureProjection(seasonEngineResults, ownSimulationIndex, String(fixture.game_key), own, boostKey, effectiveness), [seasonEngineResults, ownSimulationIndex]);
 
   const fixtureWinChances = useMemo(() => {
     const ids = new Set(detectedMyTeamIds);
@@ -2131,32 +1686,29 @@ export default function OinkSoccerCalc() {
     }));
   }, [detectedMyTeamIds, upcomingFixtures, simulatedFixture]);
 
-  const catalogOutOfDate = Boolean(gameCounter?.season && catalogSeason && Number(gameCounter.season) !== Number(catalogSeason));
+  const catalogOutOfDate = !stepReady;
 
   const matchupPoolRef = useRef(null);
   const matchupCacheRef = useRef(null);
-  if (!matchupCacheRef.current) matchupCacheRef.current = createSimulationCache(16, { storage: getSimulationSessionStorage(), storageKey: 'oink-matchup-sim-v2' });
+  if (!matchupCacheRef.current) matchupCacheRef.current = createSimulationCache(16, { storage: getSimulationSessionStorage(), storageKey: 'oink-s19-matchup-step-v3' });
   const [engineSimulation, setEngineSimulation] = useState({ status: 'idle', fingerprint: '', results: [], error: '' });
 
   const engineRequest = useMemo(() => {
     if (!setupReady || !selectedFixture || selectedFixture.game_result || effectiveMyTeam.length < 5 || opponentTeam.length < 5 || importingTeamUrl || autoAnalyzing) return null;
-    const formation = topSuggestion?.formation || myForm;
-    const tactics = topSuggestion?.tactics || myTactics;
-    const ownPlayers = topSuggestion?.lineup || effectiveMyTeam;
-    const myPlayers = ownPlayers.every((player) => player.selectedPosition) ? ownPlayers : assignLineupPositions(ownPlayers, FORMATIONS[formation].structure);
-    const opponents = opponentTeam.every((player) => player.selectedPosition) ? opponentTeam : assignLineupPositions(opponentTeam, FORMATIONS[oppForm].structure);
+    if (!topSuggestion || !simulationContext || !opponentSetup) return null;
+    const { formation, tactics, lineup: myPlayers } = topSuggestion;
     const myBoosts = engineBoosts(mySimulationBoostContext, DR_DECAY, DR_MIN);
     const opponentBoosts = engineBoosts(oppBoostContext, DR_DECAY, DR_MIN);
     const myLineup = engineLineup(myPlayers, formation, tactics, myBoosts);
-    const opponentLineup = engineLineup(opponents, oppForm, oppTactics, opponentBoosts);
-    const myHome = homeAdvantage === 'home';
-    const effectiveness = myBoostState.source === 'live' && myBoostState.effectivenessPct != null && Number.isFinite(Number(myBoostState.effectivenessPct)) ? Number(myBoostState.effectivenessPct) : 100;
-    const scenarios = [{ key: 'baseline', boosts: myBoosts }, ...getHeldPerformanceItems(heldItems).map((item) => ({
+    const opponentLineup = engineLineup(opponentSetup.lineup, opponentSetup.formation, opponentSetup.tactics, opponentBoosts);
+    const myHome = selectedSides.myHome;
+    const effectiveness = knownItemEffectiveness(mySimulationBoostContext);
+    const scenarios = [{ key: 'baseline', boosts: myBoosts }, ...(effectiveness === null ? [] : getHeldPerformanceItems(heldItems)).map((item) => ({
       key: item.boostKey, boosts: engineBoosts(createPlannedItemBoostState({ boostKey: item.boostKey, effectivenessPct: effectiveness }), DR_DECAY, DR_MIN),
     }))];
-    return { home: myHome ? myLineup : opponentLineup, away: myHome ? opponentLineup : myLineup, myHome, trials: 5000, seed: 424242, scenarios };
-  }, [setupReady, selectedFixture, effectiveMyTeam, opponentTeam, importingTeamUrl, autoAnalyzing, topSuggestion, myForm, myTactics, mySimulationBoostContext, oppBoostContext, oppForm, oppTactics, homeAdvantage, myBoostState, heldItems]);
-  const engineFingerprint = engineRequest ? JSON.stringify(engineRequest) : '';
+    return makeStepRequest({ ...simulationContext, fixtureIdentity: selectedSides, home: myHome ? myLineup : opponentLineup, away: myHome ? opponentLineup : myLineup, myHome, trials: 5000, seed: 424242, scenarios });
+  }, [setupReady, selectedFixture, effectiveMyTeam, opponentTeam, importingTeamUrl, autoAnalyzing, topSuggestion, simulationContext, opponentSetup, mySimulationBoostContext, oppBoostContext, selectedSides, heldItems]);
+  const engineFingerprint = engineRequest ? stepSimulationFingerprint(engineRequest) : '';
   const runEngineSimulation = useCallback((useCache = false) => {
     if (!engineRequest) return;
     if (useCache) {
@@ -2205,15 +1757,7 @@ export default function OinkSoccerCalc() {
   const displayedForecastLoss = hasLineups ? forecastLoss : 0;
 
 
-  const opponentPitchSuggestion = useMemo(() => {
-    if (opponentTeam.length === 0 || !FORMATIONS[oppForm]) return null;
-    return {
-      formation: oppForm,
-      lineup: assignLineupPositions(opponentTeam, FORMATIONS[oppForm].structure),
-      tactics: normalizeTactics(oppTactics),
-      isDefaultLineup: opponentLineupMeta.isDefaultLineup,
-    };
-  }, [oppForm, oppTactics, opponentLineupMeta.isDefaultLineup, opponentTeam]);
+  const opponentPitchSuggestion = opponentSetup;
 
   const seasonDecisionContext = useMemo(() => {
     const myIds = new Set(detectedMyTeamIds);
@@ -2238,8 +1782,9 @@ export default function OinkSoccerCalc() {
       const name = isHome ? fixture.away_team_name : fixture.home_team_name;
       const base = simulatedFixture(fixture, true);
       if (!base) return { fixture, name, unavailable: true };
-      const effectiveness = myBoostState.source === 'live' && myBoostState.effectivenessPct != null ? myBoostState.effectivenessPct : 100;
-      const items = getHeldPerformanceItems(heldItems).flatMap((item) => {
+      const ownId = isHome ? fixture.home_team_id : fixture.away_team_id;
+      const effectiveness = knownItemEffectiveness(seasonBoosts[ownId]);
+      const items = (effectiveness === null ? [] : getHeldPerformanceItems(heldItems)).flatMap((item) => {
         const projection = simulatedFixture(fixture, true, item.boostKey, effectiveness);
         return projection ? [{ label: item.label, projection }] : [];
       });
@@ -2251,12 +1796,12 @@ export default function OinkSoccerCalc() {
       const swap = best && (3 * best.projection.win + best.projection.draw) > (3 * base.win + base.draw) ? best : null;
       return { fixture, opponentId, name, base, items, swap, history: seasonItemHistory?.find((entry) => entry.team_id === opponentId), rank: leagueTeams.find((team) => team.teamId === opponentId)?.currentRank };
     });
-  }, [currentTime, detectedMyTeamIds, heldItems, leagueTeams, myBoostState, seasonFixtures, seasonItemHistory, teamSeasonFixtures, simulatedFixture, seasonEngineJobs, seasonEngineResults]);
+  }, [currentTime, detectedMyTeamIds, heldItems, leagueTeams, seasonBoosts, seasonFixtures, seasonItemHistory, teamSeasonFixtures, simulatedFixture, seasonEngineJobs, seasonEngineResults]);
 
   const seasonForecast = useMemo(() => {
     const loadedSeasonTeamCount = Object.keys(seasonTeams).length;
-    const seasonModelsReady = leagueTeams.length === 0 || loadedSeasonTeamCount >= leagueTeams.length;
-    if (activeTab !== 'season' || seasonPredictionLoading || !seasonModelsReady) {
+    const seasonModelsReady = leagueTeams.length > 0 && loadedSeasonTeamCount >= leagueTeams.length;
+    if (!stepReady || activeTab !== 'season' || seasonPredictionLoading || !seasonModelsReady) {
       return {
         rows: [],
         projectedFixtures: [],
@@ -2409,7 +1954,7 @@ export default function OinkSoccerCalc() {
       ownedOptimizedPoints,
       optimizedPointsGain: ownedOptimizedPoints - ownedBaselinePoints,
     };
-  }, [activeTab, detectedMyTeamIds, leagueTeams, seasonFixtures, seasonPredictionLoading, seasonTeams, seasonEngineResults]);
+  }, [activeTab, detectedMyTeamIds, leagueTeams, seasonFixtures, seasonPredictionLoading, seasonTeams, seasonEngineResults, stepReady]);
 
   const itemSuggestions = useMemo(() => {
     const planningFixtures = teamSeasonFixtures.length > 0 ? teamSeasonFixtures : seasonFixtures;
@@ -2429,13 +1974,13 @@ export default function OinkSoccerCalc() {
         !fixture.game_result
         && !fixture.cup_bye
         && !hasFixtureStarted(fixture, currentTime)
-        && (fixture.home_team_id === primaryTeamId || fixture.away_team_id === primaryTeamId)
+        && resolveFixtureSides(fixture, detectedMyTeamIds)?.myTeamId === String(primaryTeamId)
       )),
     );
 
-    const baseStats = { boostKey: '', effectivenessPct: 100 };
-    const liveEffectiveness = myBoostState?.source === 'live' && myBoostState.effectivenessPct != null ? Number(myBoostState.effectivenessPct) : Number.NaN;
-    const baseEffectivenessPct = Number.isFinite(liveEffectiveness) ? liveEffectiveness : 100;
+    const baseStats = { boostKey: '' };
+    const baseEffectivenessPct = knownItemEffectiveness(seasonBoosts[primaryTeamId]);
+    if (baseEffectivenessPct === null) return [];
     const boostCounts = Object.fromEntries(heldPerformanceItems.map((item) => [item.boostKey, item.count]));
     const selectedWindows = [];
     const currentTeamMetaById = new Map(leagueTeams.map((team) => [team.teamId, team]));
@@ -2954,7 +2499,7 @@ export default function OinkSoccerCalc() {
         placementGain,
       }))
       .slice(0, 10);
-  }, [currentTime, detectedMyTeamIds, heldItems, itemCooldownEndTime, leagueTeams, myBoostState, effectiveMyTeam, myTeamIdForBoosts, primaryOwnedTeamModel, seasonFixtures, seasonTeams, teamSeasonFixtures, simulatedFixture, seasonEngine.status, seasonEngine.fingerprint, seasonEngineFingerprint, seasonEngineResults]);
+  }, [currentTime, detectedMyTeamIds, heldItems, itemCooldownEndTime, leagueTeams, seasonBoosts, effectiveMyTeam, myTeamIdForBoosts, primaryOwnedTeamModel, seasonFixtures, seasonTeams, teamSeasonFixtures, simulatedFixture, seasonEngine.status, seasonEngine.fingerprint, seasonEngineFingerprint, seasonEngineResults]);
 
   const plannedItemsByFixture = useMemo(() => {
     const planned = {};
@@ -3038,19 +2583,23 @@ export default function OinkSoccerCalc() {
   const injuryModalDetails = injuryModalPlayer?.injuryDetails || null;
 
   const isMatchupView = activeTab === 'matchup';
+  const displayedFormation = liveOwnedSetup?.formation || myForm;
+  const squadLineup = stepReady ? liveOwnedLineup : [];
+
+  const nextUpcoming = upcomingFixtures.find(fixture => canSelectFixture(fixture) && resolveFixtureSides(fixture, detectedMyTeamIds));
 
   return (
-    <div className={`${isMatchupView
-      ? 'flex min-h-[100dvh] flex-col bg-[#0a0d12] text-[#e8edf5] font-sans lg:h-[100dvh] lg:min-h-[600px] lg:overflow-hidden lg:pb-0'
+    <div className={`oink-native ${isMatchupView
+      ? 'flex min-h-[100dvh] flex-col bg-[#0a0d12] text-[#e8edf5] font-sans lg:pb-0'
       : 'min-h-screen bg-[#0a0d12] text-[#e8edf5] font-sans pb-8'}`}
     >
-      <header className="sticky top-0 z-[100] border-b border-[#1e2a3a] bg-[#111620]/95 backdrop-blur">
+      <header className="oink-header sticky top-0 z-[100] border-b border-[#1e2a3a] bg-[#111620]/95 backdrop-blur">
         <div className="mx-auto flex h-14 max-w-[1200px] items-center justify-between px-4 md:px-6">
           <div className="min-w-0">
             <div className="truncate font-['Barlow_Condensed'] text-xl font-black leading-none tracking-[0.04em] md:text-2xl">
-              <span className="text-[#00e676]">OINK</span> SOCCER CALCULATOR
+              <span className="oink-wordmark">Oink</span> Tactics
             </div>
-            <div className="text-[11px] text-[#6b7a94]">Season {catalogSeason ?? 'Unknown'}</div>
+            <div className="text-[11px] text-[#6b7a94]">Unofficial companion</div>
           </div>
           <div className="flex items-center gap-2">
             <WalletConnector
@@ -3062,21 +2611,20 @@ export default function OinkSoccerCalc() {
         </div>
       </header>
 
-      <nav className="sticky top-14 z-[99] shrink-0 border-b border-[#1e2a3a] bg-[#111620]">
+      <nav aria-label="Main navigation" className="oink-nav sticky top-14 z-[99] shrink-0 border-b border-[#1e2a3a] bg-[#111620]">
         <div className="mx-auto max-w-[1200px] overflow-x-auto px-2 md:px-6 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          <div className="flex min-w-max items-center gap-1">
+          <div className="oink-nav-grid">
             {tabItems.map((tab) => {
               const isActive = activeTab === tab.key;
               return (
                 <button
                   key={tab.key}
                   onClick={() => setActiveTab(tab.key)}
+                  aria-current={isActive ? 'page' : undefined}
                   className={`relative flex items-center gap-1.5 px-4 py-3 text-sm font-semibold transition ${isActive ? 'text-[#e8edf5]' : 'text-[#6b7a94] hover:text-[#9aa5bb]'
                     }`}
                 >
-                  <span>{tab.icon}</span>
                   <span>{tab.label}</span>
-                  {isActive && <span className="absolute bottom-0 left-2 right-2 h-0.5 rounded-t bg-[#00e676]" />}
                 </button>
               );
             })}
@@ -3084,12 +2632,12 @@ export default function OinkSoccerCalc() {
         </div>
       </nav>
 
-      <section className="shrink-0 border-b border-[#1e2a3a] bg-[linear-gradient(135deg,#161c28,rgba(0,230,118,0.05))]">
+      {isMatchupView && selectedFixture && <section className="oink-forecast shrink-0 border-b border-[#1e2a3a] bg-[#161c28]">
         <div className="mx-auto flex max-w-[1200px] items-center justify-between gap-6 px-4 py-3 md:px-6">
           <div>
             <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#6b7a94]">{headlineProjection.label}</div>
             <div className="font-['Barlow_Condensed'] text-[32px] font-black leading-none text-[#00e676] lg:text-[36px]">{displayedWin}</div>
-            <div className="text-[11px] text-[#6b7a94]">{headlineProjection.source === 'engine' ? `Based on ${headlineProjection.trials.toLocaleString()} simulated matches; goals are match averages.` : 'Waiting for the match simulation.'}</div>
+            <div className="text-[11px] text-[#6b7a94]">{headlineProjection.source === 'engine' ? `Based on ${headlineProjection.trials.toLocaleString()} simulated matches; goals are match averages.` : 'Simulation unavailable until both lineups are ready.'}</div>
           </div>
 
           <div className="grid grid-cols-[1fr_auto_1fr] items-end gap-2">
@@ -3119,59 +2667,45 @@ export default function OinkSoccerCalc() {
             </div>
           </div>
         </div>
-      </section>
+      </section>}
 
-      <main className={`mx-auto px-4 md:px-6 ${isMatchupView ? 'max-w-[1500px] min-h-0 flex-1 py-3' : 'py-5 md:py-6'}`}>
+      <main className="oink-main mx-auto px-3 py-4 md:px-6">
+        {catalogOutOfDate && <div role="alert" className="mx-auto my-3 max-w-[1200px] rounded border border-[#ffab00]/60 bg-[#2d230d] p-3 text-sm text-[#ffdc99]">{catalogLoading ? 'Checking Season 19 player assignments…' : STEP_NOT_READY}</div>}
         {activeTab === 'squad' && (
           <section id="tab-squad" className="space-y-4">
-            <div className="grid grid-cols-1 gap-3 rounded-[10px] border border-[#1e2a3a] bg-[#111620] p-4 md:grid-cols-[1fr_auto_1fr]">
-              <div>
-                <div className="mb-1 text-[11px] font-bold uppercase tracking-[0.14em] text-[#00e676]">▲ My Team</div>
-                <select
-                  value={myForm}
-                  onChange={(e) => handleFormChange('my', e.target.value)}
-                  className="w-full rounded-md border border-[#1e2a3a] bg-[#161c28] px-3 py-2 text-sm text-[#e8edf5] outline-none focus:border-[#00e676]"
-                >
-                  {Object.keys(FORMATIONS).map((k) => (
-                    <option key={k} value={k}>{FORMATIONS[k].name}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="hidden flex-col items-center justify-center md:flex">
-                <div className="h-4 w-px bg-[#1e2a3a]" />
-                <div className="font-['Barlow_Condensed'] text-xl font-black text-[#6b7a94]">VS</div>
-                <div className="h-4 w-px bg-[#1e2a3a]" />
-              </div>
-              <div>
-                <div className="mb-1 text-[11px] font-bold uppercase tracking-[0.14em] text-[#ffab00]">▼ Opponent</div>
-                <select
-                  value={oppForm}
-                  onChange={(e) => handleFormChange('opp', e.target.value)}
-                  className="w-full rounded-md border border-[#1e2a3a] bg-[#161c28] px-3 py-2 text-sm text-[#e8edf5] outline-none focus:border-[#ffab00]"
-                >
-                  {Object.keys(FORMATIONS).map((k) => (
-                    <option key={k} value={k}>{FORMATIONS[k].name}</option>
-                  ))}
-                </select>
-              </div>
+            <div className="oink-page-heading"><h1>Squad</h1><span>Catalog: {catalogSeason ? `S${catalogSeason}` : 'Unavailable'}</span></div>
+            <div className="oink-formation-select"><label htmlFor="my-formation">Formation</label>
+              <select id="my-formation" value={displayedFormation} disabled={Boolean(liveOwnedSetup)} onChange={(e) => handleFormChange('my', e.target.value)}>
+                {Object.keys(FORMATIONS).map((k) => (
+                  <option key={k} value={k}>{FORMATIONS[k].name}</option>
+                ))}
+              </select>
+            </div>
+            <SquadPitch lineup={squadLineup} roster={effectiveMySquad} structure={FORMATIONS[displayedFormation]?.structure || {}} Avatar={AssetAvatar} emptyText={!stepReady ? 'Season 19 assignments unavailable.' : connectedAddresses.length ? 'No verified team lineup loaded.' : 'Connect a wallet to load your team.'} />
+            <div className="oink-opponent-select">
+              <label htmlFor="opponent-formation">Opponent formation</label>
+              <select id="opponent-formation" value={oppForm} disabled={Boolean(opponentSetup)} onChange={(e) => handleFormChange('opp', e.target.value)}>
+                {Object.keys(FORMATIONS).map((k) => (
+                  <option key={k} value={k}>{FORMATIONS[k].name}</option>
+                ))}
+              </select>
             </div>
 
             <div>
-              {myTeam.map((p) => (
+              {liveOwnedLineup.map((p) => (
                 <PlayerRow
                   key={p.id}
                   player={p}
                   teamType="myTeam"
-                  onInjuryOpen={() => openInjuryModal(p, 'myTeam')}
-                  onRoleChange={(role) => handleRoleChange(p, role, 'myTeam')}
+                  onInjuryOpen={() => openInjuryModal(p, 'myTeam', { readOnly: true })}
                 />
               ))}
-              {myTeam.length === 0 && (
+              {liveOwnedLineup.length === 0 && (
                 <div className="rounded-md border border-dashed border-[#1e2a3a] p-4 text-sm text-[#6b7a94]">No active lineup yet.</div>
               )}
             </div>
 
-            <div id="player-form" className="rounded-[10px] border border-[#1e2a3a] bg-[#111620] p-4">
+            <div id="player-form" hidden className="rounded-[10px] border border-[#1e2a3a] bg-[#111620] p-4">
               <button
                 onClick={() => setShowManualForm(!showManualForm)}
                 className="mb-3 flex w-full items-center justify-between text-sm font-semibold text-[#9aa5bb]"
@@ -3302,10 +2836,17 @@ export default function OinkSoccerCalc() {
         )}
 
         {activeTab === 'upcoming' && (
-          <section id="tab-upcoming" className="space-y-4">
+          <section id="tab-upcoming" className={`space-y-4 ${nextUpcoming ? "oink-upcoming-ready" : ""}`}>
+            <div className="oink-page-heading"><h1>Upcoming</h1></div>
+            {nextUpcoming && <div className="oink-next-fixture">
+              <div><h2>Next fixture</h2><p>{getFixtureRoundLabel(nextUpcoming)}</p></div>
+              <div className="oink-fixture-teams"><strong>{nextUpcoming.home_team_name}</strong><span>vs</span><strong>{nextUpcoming.away_team_name}</strong></div>
+              <p>{formatFixtureTime(nextUpcoming.game_time)}</p>
+              <button type="button" className="oink-primary" onClick={() => void handleSelectFixture(nextUpcoming)}>Review fixture <ChevronRight size={18} aria-hidden="true" /></button>
+            </div>}
             <div className="rounded-[10px] border border-[#1e2a3a] bg-[#161c28] p-4">
               <div>
-                <div className="mb-1 text-sm font-bold">Fixtures</div>
+                <h2>Fixtures</h2>
                 <div className="text-xs text-[#6b7a94]">
                   {fixtureSeason
                     ? `Season ${fixtureSeason}${selectedLeagueName ? ` • ${selectedLeagueName}` : ''}`
@@ -3327,7 +2868,7 @@ export default function OinkSoccerCalc() {
                         <div className="min-w-0">
                           <div className="font-semibold text-[#e8edf5]">{item.label}</div>
                           <div className="text-[#9aa5bb]">
-                            {formatNumber(item.effectivenessPct ?? 100)}% effectiveness
+                            {item.effectivenessPct == null ? 'Effectiveness unavailable' : `${formatNumber(item.effectivenessPct)}% effectiveness`}
                           </div>
                         </div>
                       </div>
@@ -3386,11 +2927,11 @@ export default function OinkSoccerCalc() {
           </section>
         )}
 
-        {catalogOutOfDate && <div role="alert" className="mx-auto my-3 max-w-[1200px] rounded border border-[#ffab00]/60 bg-[#2d230d] p-3 text-sm text-[#ffdc99]">Player catalog is season {catalogSeason}, but the live game is season {gameCounter.season}. Player recommendations may use outdated assignments; update the catalog before relying on them.</div>}
         {activeTab === 'matchup' && (
-          <section id="tab-matchup" className={selectedFixture ? 'lg:grid lg:h-full lg:min-h-0 lg:grid-rows-[auto_minmax(0,1fr)] lg:gap-3' : 'space-y-4'}>
+          <section id="tab-matchup" className="space-y-4">
+              <div className="oink-page-heading"><h1>Matchup</h1></div>
               <div className="rounded-[10px] border border-[#1e2a3a] bg-[#161c28] p-3">
-                <div className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#00e676]">Selected Matchup</div>
+                <h2>Selected fixture</h2>
                 {selectedFixture ? (
                   <div className="mt-2 grid grid-cols-[44px_minmax(0,1fr)_44px] items-center gap-2">
                     <button
@@ -3410,13 +2951,13 @@ export default function OinkSoccerCalc() {
 
                     <div className="min-w-0">
                       <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 text-sm">
-                        <div className={`min-w-0 truncate text-right ${homeAdvantage === 'home' ? 'text-[#00e676]' : 'text-[#e8edf5]'}`}>{selectedFixture.home_team_name}</div>
+                        <div className={`min-w-0 truncate text-right ${selectedSides?.myHome === true ? 'text-[#00e676]' : 'text-[#e8edf5]'}`}>{selectedFixture.home_team_name}</div>
                         <div className="rounded bg-[#ffab00] px-2 py-1 text-xs font-bold text-black">
                           {selectedFixture.game_result
                             ? `${selectedFixture.game_result.home_team_score}-${selectedFixture.game_result.away_team_score}`
                             : 'vs'}
                         </div>
-                        <div className={`min-w-0 truncate ${homeAdvantage === 'away' ? 'text-[#00e676]' : 'text-[#e8edf5]'}`}>{selectedFixture.away_team_name}</div>
+                        <div className={`min-w-0 truncate ${selectedSides?.myHome === false ? 'text-[#00e676]' : 'text-[#e8edf5]'}`}>{selectedFixture.away_team_name}</div>
                       </div>
                       {selectedFixtureNavigationIndex >= 0 && (
                         <div className="mt-2 flex flex-wrap items-center justify-center gap-x-1 text-center text-[9px] font-bold uppercase tracking-[0.08em] text-[#6b7a94]">
@@ -3447,8 +2988,8 @@ export default function OinkSoccerCalc() {
                 ) : (
                   <div className="mt-2 text-sm text-[#9aa5bb]">Choose a fixture from Upcoming to calculate the best setup.</div>
                 )}
-                {importedOpponentTeamId && oppBoostState.fetchError && <p className="mt-2 text-xs text-[#ffcf66]">Opponent item check failed; the matchup assumes no boost. Refresh the fixture to retry.</p>}
-                {importedOpponentTeamId && oppBoostState.source === 'live' && selectedFixture && <p className="mt-2 text-xs text-[#aebbd0]">Opponent: {oppBoostState.boosts.length} active boost(s), {formatNumber(oppBoostState.effectivenessPct)}% current effectiveness; {oppBoostContext.boosts.length} confirmed to cover this fixture. Unknown expiry times are excluded.</p>}
+                {importedOpponentTeamId && oppBoostState.fetchError && <p className="mt-2 text-xs text-[#ffcf66]">Opponent boost check failed. Refresh before forecasting.</p>}
+                {importedOpponentTeamId && oppBoostContext && selectedFixture && <p className="mt-2 text-xs text-[#aebbd0]">Opponent: {oppBoostState.boosts.length} active boost(s), {oppBoostState.effectivenessPct == null ? 'effectiveness unavailable' : `${formatNumber(oppBoostState.effectivenessPct)}% current effectiveness`}; {oppBoostContext.boosts.length} confirmed to cover this fixture. Forecasts require known boost windows.</p>}
                 {selectedFixture && !selectedFixture.game_result && <div className="mt-3 border-t border-[#253040] pt-3 text-xs text-[#c7d0df]">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="font-semibold text-[#e8edf5]">Game engine simulations</div>
@@ -3465,7 +3006,7 @@ export default function OinkSoccerCalc() {
                     const item = getHeldPerformanceItems(heldItems).find((entry) => entry.boostKey === result.key);
                     return <div key={result.key} className="mt-2 rounded-md bg-[#111620] p-2.5"><div className="font-semibold text-[#e8edf5]">{index === 0 ? 'Current boost state' : item?.label || result.key}</div><div className="mt-1">Win {formatNumber(win)}% · Draw {formatNumber(draw)}% · Win or draw {formatNumber(point)}%{index > 0 ? ` (${point >= basePoint ? '+' : ''}${formatNumber(point - basePoint)} percentage points)` : ''}</div></div>;
                   })}
-                  {currentEngineSimulation.status === 'done' && <p className="mt-2 text-[#aebbd0]">A 5,000-match sample has up to about 1.4 percentage points of sampling uncertainty; results vary with the seed. Future lineup changes, unknown boosts and item expiry are not predicted; effectiveness is based on current data (100% assumed if unavailable).</p>}
+                  {currentEngineSimulation.status === 'done' && <p className="mt-2 text-[#aebbd0]">A 5,000-match sample has up to about 1.4 percentage points of sampling uncertainty; results vary with the seed. Future lineup changes, unknown boosts and item expiry are not predicted; item comparisons are shown only with verified current effectiveness.</p>}
                 </div>}
               </div>
 
@@ -3481,7 +3022,7 @@ export default function OinkSoccerCalc() {
                       syncing={walletSyncing}
                       fallbackLabel={setupFallbackLabel}
                       syncError={walletSyncMeta.lastError}
-                      canAnalyze={effectiveMySquad.length >= 5 && opponentTeam.length > 0}
+                      canAnalyze={stepReady && effectiveMySquad.length >= 5 && Boolean(opponentSetup)}
                       lineupGaps={lineupCoverageGaps}
                       onInjuryOpen={(player) => openInjuryModal(player, 'myTeam', { readOnly: true })}
                     />
@@ -3505,10 +3046,11 @@ export default function OinkSoccerCalc() {
         {activeTab === 'season' && (
           <SeasonErrorBoundary>
           <section id="tab-season" className="space-y-4">
+            <div className="oink-page-heading"><h1>Season</h1></div>
             <div className="rounded-[10px] border border-[#1e2a3a] bg-[#161c28] p-4">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                 <div>
-                  <div className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#00e676]">Season Prediction</div>
+                  <h2>League projection</h2>
                   <div className="mt-1 text-sm font-semibold text-[#e8edf5]">
                     {selectedLeagueName || 'Select a league'}
                   </div>
@@ -3540,11 +3082,10 @@ export default function OinkSoccerCalc() {
                     const name = isHome ? fixture.away_team_name : fixture.home_team_name;
                     const state = seasonBoosts[opponentId];
                     const active = state?.boosts || [];
-                    const covered = getBoostStateForFixture(state, fixture).boosts || [];
-                    const uncertain = active.length - covered.length > 0 && active.some((entry) => !readTimeField(entry, ['expires', 'expires_at', 'expiresAt', 'ends_at', 'endsAt', 'end_time', 'endTime', 'active_until', 'activeUntil']));
-                    return <div key={fixture.game_key} className="mt-2">{name} · {formatFixtureTime(fixture.game_time)}: {state?.source !== 'live' ? 'Boost check unavailable; assumed unboosted.' : `${active.length} active boost${active.length === 1 ? '' : 's'}${active.length ? ` (${active.map((entry) => getLiveBoostItemDefinition(entry)?.label || getBoostEntry(entry).boost_type || 'Unknown item').join(', ')})` : ''}, ${formatNumber(state.effectivenessPct)}% effectiveness; ${covered.length} confirmed to cover this fixture.${uncertain ? ' Some expiry times are unknown and excluded.' : ''}`}</div>;
+                    const covered = getKnownFixtureBoostState(state, getFixtureTimeValue(fixture));
+                    return <div key={fixture.game_key} className="mt-2">{name} · {formatFixtureTime(fixture.game_time)}: {!covered ? 'Boost check unavailable; fixture projection withheld.' : `${active.length} active boost${active.length === 1 ? '' : 's'}${active.length ? ` (${active.map((entry) => getLiveBoostItemDefinition(entry)?.label || getBoostEntry(entry).boost_type || 'Unknown item').join(', ')})` : ''}, ${knownItemEffectiveness(state) === null ? 'effectiveness unavailable' : `${formatNumber(state.effectivenessPct)}% effectiveness`}; ${covered.boosts.length} confirmed to cover this fixture.`}</div>;
                   })}
-                  {Object.values(seasonBoosts).some((state) => state.source !== 'live') && <div className="mt-2 text-[#ffcf66]">Some team boost checks failed; those teams are assumed unboosted in projections.</div>}
+                  {Object.values(seasonBoosts).some((state) => state.source !== 'live') && <div className="mt-2 text-[#ffcf66]">Some team boost checks failed; affected fixtures have no projection.</div>}
                 </div>
               )}
               {seasonDecisionContext.mine && (
@@ -3657,7 +3198,9 @@ export default function OinkSoccerCalc() {
                       ? 'No performance boosts detected in the connected wallet. Sync wallet assets, then check again.'
                       : seasonEngine.error || seasonForecast.rows.some((row) => row.unavailable > 0)
                         ? 'Item planning needs all league fixture simulations. Check the season error and unavailable lineups.'
-                        : 'No efficient held performance item window found after cooldown and coverage checks.'}
+                        : knownItemEffectiveness(seasonBoosts[myTeamIdForBoosts || detectedMyTeamIds[0]]) === null
+                          ? 'Current item effectiveness is unavailable; item recommendations are withheld.'
+                          : 'No efficient held performance item window found after cooldown and coverage checks.'}
                   </div>
                 )}
                 {!seasonPredictionLoading && itemSuggestions.map((item) => (
@@ -4108,7 +3651,8 @@ function BestSetupCard({ suggestion, liveSetup, analyzing, syncing = false, fall
               </div>
             )}
           </div>
-          <p className="mt-1 text-xs text-[#aebbd0]">The engine screens a limited set of lineups and tactics, then simulates finalists 5,000 times. The recommendation maximizes expected points; it is not an exhaustive search.</p>
+          <p className="mt-1 text-xs text-[#aebbd0]">Compared against the selected opponent. Finalists use {suggestion.trials} simulated matches; this is a bounded search, not a guarantee of the best setup.</p>
+          {suggestion.winInterval95 && <p className="mt-1 text-xs text-[#aebbd0]">Finalist win estimate {formatNumber(suggestion.win)}%; sampling interval {formatNumber(suggestion.winInterval95[0] * 100)}–{formatNumber(suggestion.winInterval95[1] * 100)}% (95%).</p>}
           <div className="mt-1 font-['Barlow_Condensed'] text-[20px] font-black leading-none text-[#e8edf5]">
             {details.formation}{formationChanged && <span className="ml-2 rounded bg-[#ffcf66] px-1.5 py-0.5 align-middle font-sans text-[10px] font-bold text-[#241900]">CHANGE FORMATION</span>}
           </div>
@@ -4156,7 +3700,7 @@ function FormationPitch({ suggestion, details, onInjuryOpen, comparison = null }
 
   return (
     <div className="h-full min-h-0 p-2">
-      <div className="relative h-full min-h-0 overflow-hidden rounded-[8px] border border-[#1e2a3a]" style={pitchStyle}>
+      <div className="oink-match-pitch relative h-full min-h-0 overflow-hidden border border-[#1e2a3a]" style={pitchStyle}>
         <div className="pointer-events-none absolute inset-x-0 top-1/2 h-px bg-white/20" />
         <div className="pointer-events-none absolute left-1/2 top-1/2 h-24 w-24 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/20" />
         <div className="pointer-events-none absolute inset-x-[18%] bottom-0 h-[19%] border border-b-0 border-white/20" />
@@ -4460,7 +4004,7 @@ function AssetAvatar({ player }) {
         />
       ) : (
         <div className="flex h-full w-full items-center justify-center rounded-[8px] border border-[#253040] bg-[#161c28] text-[10px] font-bold text-[#9aa5bb]">
-          NFT
+          <Users size={22} aria-hidden="true" />
         </div>
       )}
       <div
@@ -4496,11 +4040,10 @@ function StatCell({ label, baseValue, boostedValue, isLast }) {
 }
 
 function PlayerRow({ player, onInjuryOpen, onRoleChange, onSwap, isBench }) {
-  const injuryMod = player.injury && INJURIES[player.injury] ? INJURIES[player.injury].reduction : 1.0;
   const scores = {
-    CTL: getControlScore(player.stats, player.pos, injuryMod),
-    ATT: getAttackScore(player.stats, player.pos, injuryMod),
-    DEF: getDefenseScore(player.stats, player.pos, injuryMod),
+    CTL: player.stats.CTL,
+    ATT: player.stats.ATT,
+    DEF: player.stats.DEF,
   };
 
   const source = player.source || 'manual';
@@ -4520,7 +4063,7 @@ function PlayerRow({ player, onInjuryOpen, onRoleChange, onSwap, isBench }) {
   const statCells = player.pos === 'GK'
     ? [
       { key: 'ctl', label: 'Control', base: player.stats.CTL, boosted: scores.CTL },
-      { key: 'gkp', label: 'GK Power', base: player.stats.GKP, boosted: scores.DEF },
+      { key: 'gkp', label: 'GK Power', base: player.stats.GKP, boosted: player.stats.GKP },
     ]
     : [
       { key: 'ctl', label: 'Control', base: player.stats.CTL, boosted: scores.CTL },
@@ -4573,6 +4116,7 @@ function PlayerRow({ player, onInjuryOpen, onRoleChange, onSwap, isBench }) {
         {typeof onRoleChange === 'function' && (
           <select
             value={player.role || ''}
+            aria-label={`Role for ${player.name}`}
             onClick={(event) => event.stopPropagation()}
             onChange={(event) => onRoleChange(event.target.value)}
             className="rounded-[5px] border border-[#1e2a3a] bg-[#161c28] px-2 py-1.5 text-[11px] font-semibold text-[#9aa5bb] outline-none hover:border-[#00e676] focus:border-[#00e676]"

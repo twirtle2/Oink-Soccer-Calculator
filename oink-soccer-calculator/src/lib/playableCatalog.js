@@ -1,3 +1,5 @@
+import { S19_UNAVAILABLE, validateS19Catalog } from './season19Data.js';
+
 let catalogPromise = null;
 
 const LEGACY_DEFAULT_CATALOG = 'playable-assets.s14.json';
@@ -11,7 +13,7 @@ const fetchJsonOrNull = async (url) => {
 };
 
 const loadCatalogFromManifest = async (manifest) => {
-  const base = `${import.meta.env.BASE_URL}data/`;
+  const base = `${import.meta.env?.BASE_URL ?? '/'}data/`;
   const catalogFile = manifest?.catalogFile
     || (manifest?.currentSeason ? `playable-assets.s${manifest.currentSeason}.json` : LEGACY_DEFAULT_CATALOG);
   const payload = await fetchJsonOrNull(`${base}${catalogFile}`);
@@ -20,6 +22,11 @@ const loadCatalogFromManifest = async (manifest) => {
     throw new Error(`Failed to load playable asset catalog file "${catalogFile}"`);
   }
 
+  if ((payload.season ?? manifest?.currentSeason) >= 19) {
+    if (manifest?.currentSeason !== payload.season || manifest?.catalogGeneration !== payload.catalogGeneration
+        || manifest?.sourceRef !== payload.sourceRef) throw new Error(S19_UNAVAILABLE);
+    return validateS19Catalog(payload);
+  }
   return {
     manifest,
     season: payload?.season ?? manifest?.currentSeason ?? null,
@@ -31,10 +38,22 @@ const loadCatalogFromManifest = async (manifest) => {
   };
 };
 
-export const loadPlayableCatalog = async () => {
+export const loadPlayableCatalog = async ({ season } = {}) => {
+  if (season >= 19) {
+    if (season !== 19) throw new Error(S19_UNAVAILABLE);
+    const base = `${import.meta.env?.BASE_URL ?? '/'}data/`;
+    const manifest = await fetchJsonOrNull(`${base}playable-catalog-manifest.json`);
+    if (manifest?.currentSeason !== 19 || manifest?.catalogFile !== 'playable-assets.s19.json') {
+      throw new Error(S19_UNAVAILABLE);
+    }
+    const payload = await fetchJsonOrNull(`${base}${manifest.catalogFile}`);
+    if (!payload || payload.catalogGeneration !== manifest.catalogGeneration ||
+        payload.sourceRef !== manifest.sourceRef) throw new Error(S19_UNAVAILABLE);
+    return validateS19Catalog(payload);
+  }
   if (!catalogPromise) {
     catalogPromise = (async () => {
-      const base = `${import.meta.env.BASE_URL}data/`;
+      const base = `${import.meta.env?.BASE_URL ?? '/'}data/`;
       const manifest = await fetchJsonOrNull(`${base}playable-catalog-manifest.json`);
 
       if (manifest) {

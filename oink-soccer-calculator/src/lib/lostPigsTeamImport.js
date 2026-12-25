@@ -1,3 +1,5 @@
+import { S19_UNAVAILABLE, normalizeS19LivePlayer, validateS19Catalog } from './season19Data.js';
+
 const LOST_PIGS_API_BASE = 'https://api.thelostpigs.com';
 const inFlightTeamPayloads = new Map();
 const inFlightSeasonFixtures = new Map();
@@ -209,7 +211,8 @@ const mapTeamTactics = (tactics) => {
 };
 
 export const normalizeSetPieceTaker = (tactics, players) => {
-  if (!tactics?.setPieceTaker) return tactics;
+  if (!tactics) return tactics;
+  if (!tactics.setPieceTaker) return { ...tactics, setPieceTaker: '' };
 
   const rawReference = String(tactics.setPieceTaker).trim();
   const assetId = normalizePlayerAssetId(rawReference);
@@ -220,45 +223,58 @@ export const normalizeSetPieceTaker = (tactics, players) => {
   ));
 
   return player
-    ? { ...tactics, setPieceTaker: player.id }
-    : tactics;
+    ? { ...tactics, setPieceTaker: String(player.id) }
+    : { ...tactics, setPieceTaker: rawReference };
 };
 
-const mapTeamPayloadToPlayers = (teamId, payload) => {
+const mapTeamPayloadToPlayers = (teamId, payload, { season, catalog } = {}) => {
+  const season19 = season >= 19;
+  if (season19) {
+    if (season !== 19) throw new Error(S19_UNAVAILABLE);
+    validateS19Catalog(catalog);
+  }
   const slots = payload?.team_selection?.slots || {};
   const formationLabel = payload?.team?.formation || '';
   const formationKey = deriveFormationKey(formationLabel);
+  if (season19 && (!formationKey || Object.keys(slots).length !== 5
+      || !['1', '2', '3', '4', '5'].every((key) => Object.hasOwn(slots, key)))) {
+    throw new Error(`${S19_UNAVAILABLE} Missing authoritative lineup slots 1–5 or formation.`);
+  }
+  if (season19 && (Object.values(slots).some((slot) => !slot?.player_attributes)
+      || (Array.isArray(payload?.team_selection?.not_selected) && payload.team_selection.not_selected.some((slot) => !slot?.player_attributes)))) {
+    throw new Error(`${S19_UNAVAILABLE} Missing assigned lineup or bench attributes.`);
+  }
   const slotEntries = Object.entries(slots)
     .filter(([, value]) => value && value.player_attributes)
     .sort((a, b) => Number(a[0]) - Number(b[0]));
 
   const mapPlayer = ([slotKey, slot], index) => {
     const attrs = slot.player_attributes || {};
-    const stats = {
-      SPD: clampStat(attrs.speed_rating, 50),
-      ATT: clampStat(attrs.attack_rating, 50),
-      CTL: clampStat(attrs.control_rating, 50),
-      DEF: clampStat(attrs.defense_rating, 50),
-      GKP: clampStat(attrs.goalkeeper_rating, 0),
-      WRT: clampStat(attrs.work_rate, 0),
-      FIN: clampStat(attrs.finishing, 0),
-      HDG: clampStat(attrs.heading, 0),
-      TEC: clampStat(attrs.technique, 0),
-      CMP: clampStat(attrs.composure, 0),
-      TCK: clampStat(attrs.tackling, 0),
-    };
+    let stats, pos, ovr;
+    if (!season19) {
+      stats = {
+        SPD: clampStat(attrs.speed_rating, 50),
+        ATT: clampStat(attrs.attack_rating, 50),
+        CTL: clampStat(attrs.control_rating, 50),
+        DEF: clampStat(attrs.defense_rating, 50),
+        GKP: clampStat(attrs.goalkeeper_rating, 0),
+        WRT: clampStat(attrs.work_rate, 0),
+        FIN: clampStat(attrs.finishing, 0),
+        HDG: clampStat(attrs.heading, 0),
+        TEC: clampStat(attrs.technique, 0),
+        CMP: clampStat(attrs.composure, 0),
+        TCK: clampStat(attrs.tackling, 0),
+      };
 
-    const pos = getPositionKey(attrs.position, stats);
-    if (pos !== 'GK') {
-      stats.GKP = 0;
-    } else if (stats.GKP === 0) {
-      stats.GKP = 50;
+      pos = getPositionKey(attrs.position, stats);
+      if (pos !== 'GK') {
+        stats.GKP = 0;
+      } else if (stats.GKP === 0) {
+        stats.GKP = 50;
+      }
+
+      ovr = computeOvr(stats, pos, attrs.overall_rating);
     }
-
-    const name = attrs.based_on_player
-      || slot.asset?.name
-      || `Opponent ${index + 1}`;
-    const ovr = computeOvr(stats, pos, attrs.overall_rating);
     const injuryDetails = mapInjuryDetails(slot.asset?.injury || slot.injury || attrs.injury);
     const assetId = normalizePlayerAssetId(
       slot.asset?.asset_id
@@ -271,11 +287,24 @@ const mapTeamPayloadToPlayers = (teamId, payload) => {
       || attrs.player_id,
     );
 
+    const assigned = season19 ? normalizeS19LivePlayer(attrs, assetId, catalog) : {};
+    if (season19) ({ stats, pos, ovr } = assigned);
+    const name = attrs.based_on_player || slot.asset?.name || `Opponent ${index + 1}`;
+    const isSelected = /^[1-5]$/.test(slotKey);
+    const formationPositions = DEFAULT_FORMATION_POSITIONS[formationKey];
+    const selectedPosition = isSelected ? formationPositions?.[Number(slotKey) - 1] || null : null;
+    // The published formation maps global slot numbers to position lines.
+    // Preserve the source slot, not the player's primary rating-based position.
+    const orderedSlot = season19 && isSelected ? {
+      slotNumber: Number(slotKey),
+      slotIndex: formationPositions.slice(0, Number(slotKey) - 1).filter((position) => position === selectedPosition).length,
+    } : {};
     return {
       id: `teamurl:${teamId}:${slotKey}`,
       name,
       assetName: slot.asset?.name || '',
-      selectedPosition: DEFAULT_FORMATION_POSITIONS[formationKey]?.[Number(slotKey) - 1] || null,
+      selectedPosition,
+      ...orderedSlot,
       pos,
       stats,
       ovr,
@@ -289,13 +318,18 @@ const mapTeamPayloadToPlayers = (teamId, payload) => {
       positions: Array.isArray(attrs.positions) && attrs.positions.length > 0
         ? attrs.positions.map(p => getPositionKey(p, stats))
         : [pos],
+      ...assigned,
     };
   };
   const players = slotEntries.map(mapPlayer);
+  if (season19 && players.length !== 5) throw new Error(S19_UNAVAILABLE);
   const bench = (Array.isArray(payload?.team_selection?.not_selected) ? payload.team_selection.not_selected : [])
     .filter((slot) => slot?.player_attributes)
     .map((slot, index) => mapPlayer([`bench-${index}`, slot], index));
 
+  if (season19 && new Set([...players, ...bench].map((p) => p.assetId)).size !== players.length + bench.length) {
+    throw new Error(`${S19_UNAVAILABLE} Duplicate live player assignments.`);
+  }
   const teamLabel = payload?.team?.custom_name || payload?.team?.id || teamId;
   const lineupPlayers = players.length > 0
     ? players
@@ -813,7 +847,8 @@ export const fetchTeamActiveBoosts = async (teamId) => {
     'Team boosts not found.',
   );
 
-  return Array.isArray(payload?.boosts) ? payload.boosts : [];
+  if (!Array.isArray(payload?.boosts)) throw new Error('Malformed team boost response.');
+  return payload.boosts;
 };
 
 export const fetchTeamBoostCooldown = async (teamId) => {
@@ -847,10 +882,10 @@ export const fetchTeamBoostEffectiveness = async (teamId, leagueId, season) => {
     'Team boost effectiveness not found.',
   );
 
-  return {
-    days_boosted: Number(payload?.days_boosted ?? 0),
-    boost_effectiveness: Number(payload?.boost_effectiveness ?? 100),
-  };
+  const days = payload?.days_boosted;
+  const effectiveness = payload?.boost_effectiveness;
+  if (days === null || days === undefined || days === '' || effectiveness === null || effectiveness === undefined || effectiveness === '' || !Number.isFinite(Number(days)) || Number(days) < 0 || !Number.isFinite(Number(effectiveness)) || Number(effectiveness) < 0 || Number(effectiveness) > 100) throw new Error('Malformed boost effectiveness response.');
+  return { days_boosted: Number(days), boost_effectiveness: Number(effectiveness) };
 };
 
 export const fetchTeamBoostState = async ({ teamId, leagueId, season }) => {
@@ -867,14 +902,15 @@ export const fetchTeamBoostState = async ({ teamId, leagueId, season }) => {
   const normalizedSeason = normalizeSeasonValue(season);
   const [boosts, effectiveness, cooldownUntil] = await Promise.all([
     fetchTeamActiveBoosts(normalizedTeamId),
-    fetchTeamBoostEffectiveness(normalizedTeamId, normalizedLeagueId, normalizedSeason),
+    fetchTeamBoostEffectiveness(normalizedTeamId, normalizedLeagueId, normalizedSeason).catch(() => null),
     fetchTeamBoostCooldown(normalizedTeamId).catch(() => null),
   ]);
 
+  if (boosts.length && !effectiveness) throw new Error('Active boost effectiveness is unavailable.');
   return {
     source: 'live',
-    daysBoosted: Number(effectiveness?.days_boosted ?? 0),
-    effectivenessPct: Number(effectiveness?.boost_effectiveness ?? 100),
+    daysBoosted: effectiveness?.days_boosted ?? null,
+    effectivenessPct: effectiveness?.boost_effectiveness ?? null,
     cooldownUntil,
     boosts: Array.isArray(boosts) ? boosts : [],
     fetchError: null,
@@ -925,10 +961,10 @@ export const findTeamsByName = (teams, query) => {
     .map((entry) => entry.team);
 };
 
-export const importOpponentFromTeamInput = async (input) => {
+export const importOpponentFromTeamInput = async (input, options) => {
   const teamId = extractTeamIdFromInput(input);
   const payload = await fetchTeamPayload(teamId);
-  const mapped = mapTeamPayloadToPlayers(teamId, payload);
+  const mapped = mapTeamPayloadToPlayers(teamId, payload, options);
 
   if (!hasActivePlayableLineup(mapped.players)) {
     throw new Error('No active lineup found for this team.');
@@ -937,14 +973,14 @@ export const importOpponentFromTeamInput = async (input) => {
   return mapped;
 };
 
-export const fetchTeamLineup = async (teamId) => {
+export const fetchTeamLineup = async (teamId, options) => {
   const normalizedTeamId = normalizeTeamId(teamId);
   if (!normalizedTeamId) {
     throw new Error('Invalid teamId.');
   }
 
   const payload = await fetchTeamPayload(normalizedTeamId);
-  const mapped = mapTeamPayloadToPlayers(normalizedTeamId, payload);
+  const mapped = mapTeamPayloadToPlayers(normalizedTeamId, payload, options);
 
   if (!hasActivePlayableLineup(mapped.players)) {
     throw new Error('No active lineup found for this team.');

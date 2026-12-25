@@ -39,3 +39,10 @@ test('completed fixtures contribute actual league points to season plans', () =>
   assert.deepEqual(playedPoints(1, 3), { my: 0, opponent: 3 });
   assert.deepEqual(playedPoints(1, 1), { my: 1, opponent: 1 });
 });
+
+
+test('missing or invalid personalized item effectiveness never falls back to a cached hypothetical level', () => {
+  for (const value of [null, undefined, Number.NaN, -1, 101]) assert.equal(fixtureProjection(results, index, 'game:1', true, 'gold', value), null);
+  assert.equal(fixtureProjection(results, index, 'game:1', true, 'gold'), null);
+  assert.equal(fixtureProjection(results, index, 'game:1', true).win, 15);
+});

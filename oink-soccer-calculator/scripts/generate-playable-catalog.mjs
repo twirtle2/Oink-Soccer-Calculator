@@ -179,6 +179,9 @@ const main = () => {
   const configPath = path.join(commonRoot, 'cmd/allocation/config.json');
   const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
   const season = config.current_season;
+  if (season >= 19) {
+    throw new Error('Season 19 allocation requires verified official FC27 assigned attributes. Do not generate from FIFA22 or an unseeded CSV.');
+  }
 
   const assignedPath = path.join(commonRoot, `cmd/allocation/s${season}/out/assigned_players.csv`);
   const fifaPath = path.join(commonRoot, 'cmd/allocation/fifa_players_22.csv');
