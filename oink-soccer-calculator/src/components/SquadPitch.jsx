@@ -22,7 +22,7 @@ function RatingList({ stats, entries }) {
   </dl>;
 }
 
-export default function SquadPitch({ lineup, roster, structure, Avatar }) {
+export default function SquadPitch({ lineup, roster, structure, Avatar, emptyText = 'No verified lineup loaded.' }) {
   const [selectedId, setSelectedId] = useState(null);
   const selected = roster.find((player) => player.id === selectedId) || lineup.find((player) => player.id === selectedId) || roster[0] || lineup[0];
   const allPlayers = [...roster, ...lineup.filter((player) => !roster.some((entry) => entry.id === player.id))];
@@ -50,7 +50,7 @@ export default function SquadPitch({ lineup, roster, structure, Avatar }) {
           </div>;
         })}
       </div>
-      {!lineup.length && <p className="oink-empty-note">Connect a wallet or add players to preview your lineup.</p>}
+      {!lineup.length && <p className="oink-empty-note">{emptyText}</p>}
     </section>
     <section className="oink-pool">
       <h2>Player pool</h2>

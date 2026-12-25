@@ -1,0 +1,14 @@
+import { readdir, readFile, stat } from 'node:fs/promises';
+import assert from 'node:assert/strict';
+const dist = new URL('../dist/', import.meta.url);
+const names = await readdir(new URL('assets/', dist));
+const workerNames = names.filter(name => /^simulationWorker-.*\.js$/.test(name));
+assert.equal(workerNames.length, 1, 'Build must emit one bundled simulation worker asset, not an unbundled data URI');
+const worker = await readFile(new URL(`assets/${workerNames[0]}`, dist), 'utf8');
+assert.match(worker, /runOinkMatches/, 'Bundled worker must invoke the Step WASM adapter');
+assert.doesNotMatch(worker, /from\s*['"]\.\/engineSimulation\.js['"]/, 'Worker must not retain unresolved source-relative imports');
+const appChunks = await Promise.all(names.filter(name => name.endsWith('.js') && !workerNames.includes(name)).map(name => readFile(new URL(`assets/${name}`, dist), 'utf8')));
+assert.ok(appChunks.some(chunk => chunk.includes(workerNames[0])), 'An emitted application chunk must reference the emitted worker');
+assert.ok((await stat(new URL('engine/oink-engine.wasm', dist))).size > 0, 'Bundled engine is missing');
+assert.ok((await stat(new URL('engine/wasm_exec.js', dist))).size > 0, 'WASM runtime is missing');
+console.log(`Step worker asset verified: ${workerNames[0]}`);

@@ -7,13 +7,17 @@ const availableWorkerCount = () => {
 };
 
 export function createSimulationPool({
-  WorkerClass = globalThis.Worker,
+  WorkerClass,
   workerCount = availableWorkerCount(),
-  workerUrl = new URL('./simulationWorker.js', import.meta.url),
+  workerUrl,
 } = {}) {
-  if (!WorkerClass) throw new Error('Web workers are not supported in this browser.');
+  if (!WorkerClass && !globalThis.Worker) throw new Error('Web workers are not supported in this browser.');
   const count = Number.isFinite(workerCount) && workerCount >= 1 ? Math.floor(workerCount) : availableWorkerCount();
-  const workers = Array.from({ length: count }, () => new WorkerClass(workerUrl, { type: 'module' }));
+  // Keep the literal constructor visible to Vite so it bundles an actual
+  // module worker chunk (a computed URL would become an unbundled data URI).
+  const workers = Array.from({ length: count }, () => WorkerClass
+    ? new WorkerClass(workerUrl || './simulationWorker.js', { type: 'module' })
+    : new Worker(new URL('./simulationWorker.js', import.meta.url), { type: 'module' }));
   const results = new Map();
   let nextJob = 0;
   let batch = null;
@@ -30,7 +34,7 @@ export function createSimulationPool({
   };
 
   const fail = (error) => {
-    if (batchFinished) return;
+    if (!batch || batchFinished) return;
     const reject = batch.reject;
     batchFinished = true;
     reject(error);
@@ -68,7 +72,7 @@ export function createSimulationPool({
       batch.onProgress(results.size, batch.jobs.length);
       runNext(worker);
     };
-    worker.onerror = () => fail(new Error('Simulation failed.'));
+    worker.onerror = event => fail(new Error(event?.message ? `Simulation worker failed: ${event.message}` : 'Simulation worker failed to start.'));
   });
 
   return {

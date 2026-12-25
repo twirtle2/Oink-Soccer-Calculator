@@ -1,7 +1,7 @@
 // S19 setup search. Specialist rankings only diversify the proposals; no local
 // rating, formation multiplier or heuristic is a forecast. The Step engine is
 // the only scoring oracle, against a specific opponent and unchanged boosts.
-export const STEP_SEARCH_VERSION = 's19-ordered-v1';
+export const STEP_SEARCH_VERSION = 's19-ordered-v2';
 export const STEP_ENGINE_VERSION = 'v2.1.1';
 export const STEP_FORMATION_SLOTS = Object.freeze({
   Pyramid: ['GK', 'DF', 'DF', 'MF', 'FW'], Diamond: ['GK', 'DF', 'MF', 'MF', 'FW'],
@@ -270,7 +270,8 @@ export async function rankStepCandidates({ candidates, opponent, myHome, boosts 
   requireThat(typeof runner === 'function' && typeof toEngineLineup === 'function' && typeof myHome === 'boolean' && Array.isArray(boosts) && Array.isArray(opponentBoosts), 'Step engine runner, orientation, adapter and boosts required.');
   checkBudget(screeningTrials, 2, 256, 'Screening trials'); checkBudget(finalistTrials, 2, 2048, 'Finalist trials');
   checkBudget(maxFinalists, 1, 32, 'Finalist budget'); checkBudget(maxTotalTrials, 4, 20000, 'Total trial budget');
-  checkBudget(seed, 1, 0xfffffffe, 'Seed');
+  checkBudget(seed, 1, 0xffffffff - screeningTrials - finalistTrials + 1, 'Seed');
+  const finalistSeed = seed + screeningTrials;
   requireThat(finalistTrials >= screeningTrials, 'Finalist trial budget must be at least screening trials.');
   requireThat(Array.isArray(candidates) && candidates.length > 0 && candidates.length <= 512, 'Valid Step candidates required.');
   candidates.forEach(candidate => validateStepSetup(candidate, context.catalogGeneration));
@@ -307,8 +308,8 @@ export async function rankStepCandidates({ candidates, opponent, myHome, boosts 
   if (baselineIndex >= 0 && !shortlisted.includes(baselineIndex)) {
     shortlisted[shortlisted.length - 1] = baselineIndex;
   }
-  const finalists = await execute(shortlisted, finalistTrials, seed + 1, 'final');
-  return { searchVersion: STEP_SEARCH_VERSION, ...adapterContext, candidateCount: candidates.length, screeningTrials, finalistTrials, screeningSeed: seed, finalistSeed: seed + 1, totalTrials: candidates.length * screeningTrials + finalistCount * finalistTrials, finalists, best: finalists[0], baseline: finalists.find(result => result.index === baselineIndex) ?? null };
+  const finalists = await execute(shortlisted, finalistTrials, finalistSeed, 'final');
+  return { searchVersion: STEP_SEARCH_VERSION, ...adapterContext, candidateCount: candidates.length, screeningTrials, finalistTrials, screeningSeed: seed, finalistSeed, totalTrials: candidates.length * screeningTrials + finalistCount * finalistTrials, finalists, best: finalists[0], baseline: finalists.find(result => result.index === baselineIndex) ?? null };
 }
 
 /** Existing browser worker-pool adapter. A changed setup aborts and terminates

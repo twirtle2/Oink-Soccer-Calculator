@@ -1,6 +1,6 @@
 # Season 19 Steps adapter
 
-Base 937c415; private worktree /tmp/oink-s19-engine-20261225. No production changes.
+Base 937c415; isolated engine branch. No production changes.
 User narrowed to S19-only; historical S18 forecasts are unavailable, not rerun.
 No real assigned roster or wallet data used. Full integration is gated on the
 data, optimizer and App readiness work.

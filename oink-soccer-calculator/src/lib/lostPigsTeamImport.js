@@ -847,7 +847,8 @@ export const fetchTeamActiveBoosts = async (teamId) => {
     'Team boosts not found.',
   );
 
-  return Array.isArray(payload?.boosts) ? payload.boosts : [];
+  if (!Array.isArray(payload?.boosts)) throw new Error('Malformed team boost response.');
+  return payload.boosts;
 };
 
 export const fetchTeamBoostCooldown = async (teamId) => {
@@ -881,10 +882,10 @@ export const fetchTeamBoostEffectiveness = async (teamId, leagueId, season) => {
     'Team boost effectiveness not found.',
   );
 
-  return {
-    days_boosted: Number(payload?.days_boosted ?? 0),
-    boost_effectiveness: Number(payload?.boost_effectiveness ?? 100),
-  };
+  const days = payload?.days_boosted;
+  const effectiveness = payload?.boost_effectiveness;
+  if (days === null || days === undefined || days === '' || effectiveness === null || effectiveness === undefined || effectiveness === '' || !Number.isFinite(Number(days)) || Number(days) < 0 || !Number.isFinite(Number(effectiveness)) || Number(effectiveness) < 0 || Number(effectiveness) > 100) throw new Error('Malformed boost effectiveness response.');
+  return { days_boosted: Number(days), boost_effectiveness: Number(effectiveness) };
 };
 
 export const fetchTeamBoostState = async ({ teamId, leagueId, season }) => {
@@ -901,14 +902,15 @@ export const fetchTeamBoostState = async ({ teamId, leagueId, season }) => {
   const normalizedSeason = normalizeSeasonValue(season);
   const [boosts, effectiveness, cooldownUntil] = await Promise.all([
     fetchTeamActiveBoosts(normalizedTeamId),
-    fetchTeamBoostEffectiveness(normalizedTeamId, normalizedLeagueId, normalizedSeason),
+    fetchTeamBoostEffectiveness(normalizedTeamId, normalizedLeagueId, normalizedSeason).catch(() => null),
     fetchTeamBoostCooldown(normalizedTeamId).catch(() => null),
   ]);
 
+  if (boosts.length && !effectiveness) throw new Error('Active boost effectiveness is unavailable.');
   return {
     source: 'live',
-    daysBoosted: Number(effectiveness?.days_boosted ?? 0),
-    effectivenessPct: Number(effectiveness?.boost_effectiveness ?? 100),
+    daysBoosted: effectiveness?.days_boosted ?? null,
+    effectivenessPct: effectiveness?.boost_effectiveness ?? null,
     cooldownUntil,
     boosts: Array.isArray(boosts) ? boosts : [],
     fetchError: null,

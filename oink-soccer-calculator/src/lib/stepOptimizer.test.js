@@ -58,9 +58,14 @@ test('actual runner is the only ranker; fresh fixed seeds, opponent order, boost
   };
   const args = { ...ctx, candidates: subset, opponent, myHome: false, boosts: [{ name: 'own' }], opponentBoosts: [{ name: 'theirs' }], toEngineLineup: adapter, runner, screeningTrials: 12, finalistTrials: 24, maxFinalists: 3, maxTotalTrials: 132, baseline: subset[2] };
   const result = await rankStepCandidates(args);
-  assert.deepEqual(batches.map(b => [b.stage, b.jobs.length, b.jobs[0].request.seed]), [['screening', 5, 8119], ['final', 3, 8120]]);
+  assert.deepEqual(batches.map(b => [b.stage, b.jobs.length, b.jobs[0].request.seed]), [['screening', 5, 8119], ['final', 3, 8131]]);
   assert.ok(result.baseline && result.best.index !== result.baseline.index);
   assert.equal(result.totalTrials, 132);
+  assert.equal(result.screeningSeed + result.screeningTrials, result.finalistSeed);
+  const screeningSeeds = Array.from({ length: result.screeningTrials }, (_, i) => result.screeningSeed + i);
+  const finalistSeeds = Array.from({ length: result.finalistTrials }, (_, i) => result.finalistSeed + i);
+  assert.equal(new Set([...screeningSeeds, ...finalistSeeds]).size, screeningSeeds.length + finalistSeeds.length);
+  await assert.rejects(rankStepCandidates({ ...args, seed: 0xffffffff }), /Seed/);
   assert.equal(result.best.summary.trials, 24);
   assert.ok(result.best.summary.winInterval95[0] < result.best.summary.wins / 24);
   const request = batches[0].jobs[0].request;
