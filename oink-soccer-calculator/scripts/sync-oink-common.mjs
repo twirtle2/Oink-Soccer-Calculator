@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import { execSync, spawnSync } from 'node:child_process';
+import { execFileSync, execSync, spawnSync } from 'node:child_process';
+import { committedFile, syncSeason19 } from './sync-season19-catalog.mjs';
 
 const DEFAULT_REPO_URL = process.env.OINK_COMMON_SOURCE_REPO || 'https://github.com/stein-f/oink-soccer-common.git';
 const DEFAULT_REF = process.env.OINK_COMMON_REF || 'main';
@@ -47,13 +48,15 @@ const ensureRepo = ({ repo, ref, commonPath }) => {
   const commonRoot = path.resolve(commonPath);
   const gitDir = path.join(commonRoot, '.git');
   if (!fs.existsSync(commonRoot) || !fs.existsSync(gitDir)) {
-    fs.rmSync(commonRoot, { recursive: true, force: true });
-    run(`git clone --depth 1 --branch ${ref} ${repo} ${commonRoot}`);
+    if (fs.existsSync(commonRoot) && fs.readdirSync(commonRoot).length) {
+      throw new Error('Refusing to replace an existing non-repository upstream path.');
+    }
+    execFileSync('git', ['clone', '--depth', '1', '--branch', ref, repo, commonRoot], { stdio: 'inherit' });
     return commonRoot;
   }
 
-  run(`git -C ${commonRoot} fetch --depth 1 origin ${ref}`);
-  run(`git -C ${commonRoot} checkout --detach FETCH_HEAD`);
+  execFileSync('git', ['-C', commonRoot, 'fetch', '--depth', '1', 'origin', ref], { stdio: 'inherit' });
+  execFileSync('git', ['-C', commonRoot, 'checkout', '--detach', 'FETCH_HEAD'], { stdio: 'inherit' });
   return commonRoot;
 };
 
@@ -109,10 +112,28 @@ const printDiff = () => {
   }
 };
 
-const main = () => {
+const main = async () => {
   const args = parseArgs(process.argv.slice(2));
   const commonRoot = ensureRepo(args);
 
+  const config = JSON.parse(committedFile(commonRoot, 'cmd/allocation/config.json'));
+  const manifest = JSON.parse(fs.readFileSync(path.join(projectRoot, 'public/data/playable-catalog-manifest.json'), 'utf8'));
+  if (config.current_season >= 19 || manifest.currentSeason >= 19) {
+    if (config.current_season !== 19) throw new Error('Unsupported or regressed season; do not overwrite a verified S19 catalog.');
+    // Rules snapshot is intentionally pinned to the compiled engine; allocation
+    // commits may change only data, not that reviewed code and its rules.
+    runNodeScript('scripts/check-game-rules-parity.mjs');
+    const result = await syncSeason19({ commonRoot, projectRoot, check: args.check });
+    if (process.env.GITHUB_OUTPUT) {
+      fs.appendFileSync(process.env.GITHUB_OUTPUT, `s19_verified=${result.verified}\n`);
+    }
+    return;
+  }
+  if (process.env.OINK_S19_ONLY === '1' && !args.check) {
+    console.log('S19 pending: official config has not advanced; no legacy data changed.');
+    if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, 's19_verified=false\n');
+    return;
+  }
   runNodeScript('scripts/generate-playable-catalog.mjs', [commonRoot]);
   pruneStaleCatalogs();
   runNodeScript('scripts/generate-game-rules-snapshot.mjs', [commonRoot]);
@@ -130,5 +151,5 @@ const main = () => {
   }
 };
 
-main();
+main().catch((error) => { console.error(error); process.exitCode = 1; });
 

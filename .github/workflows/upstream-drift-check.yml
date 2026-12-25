@@ -1,10 +1,21 @@
 name: Upstream Drift Check
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('S19 verify {0}', inputs.verification_id) || 'Upstream Drift Check' }}
 
 on:
   push:
     branches:
       - main
   pull_request:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Exact generated data PR head SHA
+        required: true
+        type: string
+      verification_id:
+        description: Unique requesting workflow run ID and attempt
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -13,8 +24,19 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
+      - name: Guard dispatched verification
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/chore/s19-verified-catalog ]]
+          [[ "$EXPECTED_SHA" == "$GITHUB_SHA" ]]
+
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -23,10 +45,26 @@ jobs:
           cache: npm
           cache-dependency-path: oink-soccer-calculator/package-lock.json
 
+      - name: Setup pinned Go toolchain
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: oink-soccer-calculator/engine-wasm/go.mod
+          cache-dependency-path: oink-soccer-calculator/engine-wasm/go.sum
+
       - name: Install deps
         run: npm ci
         working-directory: oink-soccer-calculator
 
       - name: Check upstream drift
         run: npm run check:upstream
+        working-directory: oink-soccer-calculator
+
+      - name: Verify generated data PR (dispatched exact head)
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          npm test
+          npm run lint
+          npm run build
+          (cd engine-wasm && go test -mod=readonly ./cmd/season19-export)
         working-directory: oink-soccer-calculator

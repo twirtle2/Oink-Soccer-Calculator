@@ -5,6 +5,11 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Optional exact main SHA for verified data deployment
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -17,6 +22,14 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
+      - name: Guard exact data deployment
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          [[ -z "$EXPECTED_SHA" || "$EXPECTED_SHA" == "$GITHUB_SHA" ]]
+
       - name: Checkout
         uses: actions/checkout@v4
 
@@ -42,6 +55,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+
+          [[ "$(git -C "$GITHUB_WORKSPACE" ls-remote origin refs/heads/main | cut -f1)" == "$GITHUB_SHA" ]]
 
           REPO_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           TARGET_DIR="/tmp/gh-pages"
