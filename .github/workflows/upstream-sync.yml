@@ -2,19 +2,29 @@ name: Sync Upstream Oink Soccer Common
 
 on:
   schedule:
-    - cron: '0 3 * * *'
+    - cron: '17 */2 * * *'
   workflow_dispatch:
+
+# Prevent scheduled/manual runs racing on the generated data PR.
+concurrency:
+  group: upstream-oink-sync
+  cancel-in-progress: false
 
 permissions:
   contents: write
   pull-requests: write
+  actions: write
 
 jobs:
   sync:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -23,27 +33,91 @@ jobs:
           cache: npm
           cache-dependency-path: oink-soccer-calculator/package-lock.json
 
+      - name: Setup pinned Go toolchain
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: oink-soccer-calculator/engine-wasm/go.mod
+          cache-dependency-path: oink-soccer-calculator/engine-wasm/go.sum
+
       - name: Install deps
         run: npm ci
         working-directory: oink-soccer-calculator
 
       - name: Sync upstream data and rules
+        id: sync
+        env:
+          OINK_S19_ONLY: '1'
         run: npm run sync:upstream
         working-directory: oink-soccer-calculator
 
-      - name: Create pull request
+      - name: Validate generated S19 change
+        if: steps.sync.outputs.s19_verified == 'true'
+        id: stage
+        run: |
+          set -euo pipefail
+          expected_catalog=oink-soccer-calculator/public/data/playable-assets.s19.json
+          expected_manifest=oink-soccer-calculator/public/data/playable-catalog-manifest.json
+          changed="$( { git diff --name-only HEAD; git ls-files --others --exclude-standard; } | sort -u)"
+          if [[ -n "$changed" ]]; then
+            [[ "$changed" == "$(printf '%s\n' "$expected_catalog" "$expected_manifest" | sort)" ]]
+            # Never reset a branch containing manual code/unrelated changes.
+            if [[ -n "$(git ls-remote origin refs/heads/chore/s19-verified-catalog)" ]]; then
+              git fetch origin refs/heads/chore/s19-verified-catalog
+              existing="$(git diff --name-only "$(git merge-base "$GITHUB_SHA" FETCH_HEAD)" FETCH_HEAD | sort)"
+              [[ -z "$existing" || "$existing" == "$changed" ]]
+            fi
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "catalog_sha=$(sha256sum "$expected_catalog" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "manifest_sha=$(sha256sum "$expected_manifest" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          (cd oink-soccer-calculator && npm test && npm run lint && npm run build)
+          (cd oink-soccer-calculator/engine-wasm && go test -mod=readonly ./cmd/season19-export)
+
+      - name: Create data-only Season 19 pull request
+        if: steps.stage.outputs.changed == 'true'
+        id: s19_pr
         uses: peter-evans/create-pull-request@v6
         with:
-          branch: chore/upstream-sync
+          base: main
+          branch: chore/s19-verified-catalog
           delete-branch: true
-          commit-message: 'chore: sync oink-soccer-common'
-          title: 'chore: sync oink-soccer-common'
+          commit-message: 'chore(data): sync verified official Season 19 allocations'
+          title: 'chore(data): sync verified official Season 19 allocations'
           body: |
-            Automated weekly sync from `stein-f/oink-soccer-common`.
+            ## Why
+            The live S19 counter and published official allocation now agree.
 
-            - Regenerated playable asset catalog + manifest
-            - Regenerated upstream game-rule snapshot
-            - Verified local parity checks
+            ## What changed
+            Added the verified assigned S19 catalog and matching manifest.
+
+            ## Scope
+            Generated catalog and manifest only. Every assignment matched the
+            exact block-seeded replay from the pinned official v2.1.1 allocator.
+            No model changes or raw candidate data.
+
+            ## Blast Radius
+            Season 19 forecast readiness and versioned data caches only.
+            No deployment or merge unless the exact-head verification passes.
+
+            ## Verification
+            Local tests/lint/build and a separate exact-head hosted drift check
+            must pass before a normal protected merge and Pages dispatch.
           add-paths: |
-            oink-soccer-calculator/public/data/**
-            oink-soccer-calculator/src/data/game-rules.snapshot.json
+            oink-soccer-calculator/public/data/playable-assets.s19.json
+            oink-soccer-calculator/public/data/playable-catalog-manifest.json
+
+      - name: Verify, merge and serve official Season 19 data
+        if: steps.sync.outputs.s19_verified == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_CATALOG_SHA: ${{ steps.stage.outputs.catalog_sha }}
+          EXPECTED_MANIFEST_SHA: ${{ steps.stage.outputs.manifest_sha }}
+          S19_PR: ${{ steps.s19_pr.outputs.pull-request-number }}
+          S19_HEAD: ${{ steps.s19_pr.outputs.pull-request-head-sha }}
+        run: |
+          set -euo pipefail
+          # If the data changed, a real generated PR is required.
+          if [[ "${{ steps.stage.outputs.changed }}" == true ]]; then
+            [[ -n "$S19_PR" && -n "$S19_HEAD" ]]
+          fi
+          bash oink-soccer-calculator/scripts/publish-season19-pr.sh

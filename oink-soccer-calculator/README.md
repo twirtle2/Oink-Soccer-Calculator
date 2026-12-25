@@ -45,7 +45,7 @@ Generate upstream game-rules snapshot:
 npm run generate:rules-snapshot -- /path/to/oink-soccer-common
 ```
 
-Full upstream sync (catalog + snapshot + parity check):
+Full upstream sync (legacy catalog/rules, or verified S19 data only):
 
 ```bash
 npm run sync:upstream
@@ -67,7 +67,7 @@ Notes:
 - `.github/workflows/deploy-pages.yml`: builds and deploys production site to `gh-pages` on push to `main`.
 - `.github/workflows/deploy-pages-preview.yml`: builds and deploys PR previews to `gh-pages/pr-preview/pr-<number>/`.
 - `.github/workflows/cleanup-pages-preview.yml`: removes PR preview path after PR close.
-- `.github/workflows/upstream-sync.yml`: daily upstream sync that opens a PR when data/rules change.
+- `.github/workflows/upstream-sync.yml`: checks for verified S19 data every two hours, opens a data-only PR when the official roster changes, and verifies it before an ordinary protected merge and production dispatch. No scheduled legacy regeneration.
 - `.github/workflows/upstream-drift-check.yml`: runs on push/PR and fails on upstream drift.
 
 ## GitHub Pages
@@ -118,3 +118,61 @@ rather than silently approximated. An independently reviewed publication step
 must update the manifest with the matching season, catalog file, source
 commit, and `catalogGeneration`. Until then, the S19 loader rejects the old
 S18 catalog, and a live team import requires a matching verified generation.
+
+### Automatic Season 19 activation
+
+The scheduled sync does nothing until the official allocation configuration,
+public game counter and committed assignment files agree on Season 19. It uses
+the official v2.1.1 allocator from the version/checksum-pinned Go module, not
+code downloaded dynamically from the data checkout. The official allocation
+round is used to fetch the public Algorand block hash via the same official
+library; its deterministic random stream is consumed by candidate normalization
+and allocation in the upstream order. Every replayed asset ID, asset name, FIFA
+ID and player name must match the committed assignment CSV exactly.
+
+Only after this replay and the independent FC27 rating validation can a versioned
+S19 catalog be staged. Its generation binds the allocation proof (engine pin,
+round, block hash and source file digests) to the assigned data. It also
+uses the newest actual allocation-input commit, verifying its exact blobs and
+engine tree against current official main. Bounded shallow history deepening
+ensures unrelated upstream documentation commits do not change the source
+reference, catalog generation, cache identity or PR. The exact same
+importer used in the app must validate both sides of a bounded public S19
+fixture, including the five authoritative slots, current ratings, tactics and
+boost provenance; known effectiveness is used for item scenarios, while a
+known-empty baseline with unknown efficacy remains available and item advice
+is withheld. No wallet access, signing or private team selection is used.
+The old generator retains its S19 refusal and the compiled model and rules remain
+pinned; an upstream change to the v2 tree or candidate dataset requires independent
+review and a compatible engine update instead of automatic activation.
+
+The reserved automation branch `chore/s19-verified-catalog` may change **only**
+the catalog and manifest; the previous model's data is not pruned. A separate
+workflow dispatch verifies the exact generated PR head (GitHub-token-created PR
+events can require manual approval). The workflow then uses an ordinary merge
+with a matching head SHA, never an admin bypass or direct push to main. It
+explicitly dispatches the existing production Pages workflow at the verified
+merge commit. A production guard requires that the latest allocation addition
+is a true two-parent merge whose base is an ancestor of the independently
+verified head, the PR changed exactly the two data files, and that merge's tree
+is the verified head tree. A concurrent base change cannot first deploy from
+an implicit push or via a later unrelated commit carrying a raced activation;
+a raced merge requires a corrective reviewed data-only PR. For a valid
+activation the first deployment requires the exact source-SHA dispatch plus
+a successful exact-head verification. Later normal code deployments may proceed
+once the same activation marker is present in the Pages root.
+The production build records its exact source/activation SHA and a digest map
+of index HTML, every JS/CSS asset, WASM engine/runtime and catalog/manifest.
+Serving verification checks the actual Pages root marker and every attested
+ordinary URL, not just a workflow status or data files. Retrying an
+unchanged generation neither creates a new PR nor a commit; if the verified
+main files are not yet served, the next sync retries the Pages deployment.
+
+Historical bot-created PRs show the repo has supported automation; the current
+settings and actual S19 activation path cannot be fully confirmed until the
+first official roster. This depends on the repository permitting workflow-created pull requests,
+normal protected merges and explicit Actions dispatches. If permissions, required
+reviews or checks, live fixture/schema, or exact source replay fail, the workflow
+fails closed and leaves the last verified production data intact; it never weakens
+repository protection. This is a data-only S19 automation, not a general automatic
+upgrade to future engines.
