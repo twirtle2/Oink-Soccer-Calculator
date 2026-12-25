@@ -8,6 +8,11 @@ const playerKey = (player) => {
   return match ? `asset:${match[1]}` : id ? `id:${id}` : '';
 };
 const playerName = (player) => player?.assetName || player?.name || 'Unknown player';
+const positionLabel = (player, lineup) => {
+  const position = player.selectedPosition || player.pos;
+  const slots = lineup.filter(p => (p.selectedPosition || p.pos) === position);
+  return slots.length === 2 && Number.isInteger(player.slotIndex) ? `${position} ${player.slotIndex === 0 ? 'left' : 'right'}` : position;
+};
 const getSetPieceKey = (tactics, players) => {
   const reference = String(tactics?.setPieceTaker || '');
   if (!reference) return '';
@@ -28,11 +33,12 @@ export const compareSetup = (live, recommendation) => {
   for (const [key, player] of proposed) {
     const existing = current.get(key);
     const position = player.selectedPosition || player.pos;
+    const proposedLabel = positionLabel(player, recommendation.lineup);
     if (!existing) {
-      changes.push({ type: 'player', text: `Add ${playerName(player)} at ${position}` });
+      changes.push({ type: 'player', text: `Add ${playerName(player)} at ${proposedLabel}` });
       addPlayerChange(key, 'Add');
-    } else if (existing.selectedPosition && existing.selectedPosition !== position) {
-      changes.push({ type: 'position', text: `Move ${playerName(player)}: ${existing.selectedPosition} → ${position}` });
+    } else if (existing.selectedPosition && (existing.selectedPosition !== position || (Number.isInteger(existing.slotIndex) && Number.isInteger(player.slotIndex) && positionLabel(existing, live.players) !== proposedLabel))) {
+      changes.push({ type: 'position', text: `Move ${playerName(player)}: ${positionLabel(existing, live.players)} → ${proposedLabel}` });
       addPlayerChange(key, 'Move');
     }
     if ((existing?.role || '') !== (player.role || '')) {

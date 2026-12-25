@@ -25,3 +25,10 @@ test('unavailable live positions are reported as unknown', () => {
   const missing = { ...live, players: live.players.map((player) => ({ ...player, selectedPosition: null })) };
   assert.equal(compareSetup(missing, rec).positionsAvailable, false);
 });
+
+test('S19 lateral changes identify both defenders and their exact sides', () => {
+  const slotted = live.players.map((p, i) => ({ ...p, slotIndex: i === 2 ? 1 : 0 }));
+  const swapped = rec.lineup.map((p, i) => ({ ...p, slotIndex: i === 1 ? 1 : 0 }));
+  const result = compareSetup({ ...live, players: slotted }, { ...rec, lineup: [swapped[0], swapped[2], swapped[1], swapped[3], swapped[4]] });
+  assert.deepEqual(result.changes.map(change => change.text), ['Move P3: DF right → DF left', 'Move P2: DF left → DF right']);
+});
