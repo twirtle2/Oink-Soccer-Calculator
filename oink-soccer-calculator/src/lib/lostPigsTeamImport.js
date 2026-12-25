@@ -1,3 +1,5 @@
+import { S19_UNAVAILABLE, normalizeS19LivePlayer, validateS19Catalog } from './season19Data.js';
+
 const LOST_PIGS_API_BASE = 'https://api.thelostpigs.com';
 const inFlightTeamPayloads = new Map();
 const inFlightSeasonFixtures = new Map();
@@ -224,10 +226,19 @@ export const normalizeSetPieceTaker = (tactics, players) => {
     : tactics;
 };
 
-const mapTeamPayloadToPlayers = (teamId, payload) => {
+const mapTeamPayloadToPlayers = (teamId, payload, { season, catalog } = {}) => {
+  const season19 = season >= 19;
+  if (season19) {
+    if (season !== 19) throw new Error(S19_UNAVAILABLE);
+    validateS19Catalog(catalog);
+  }
   const slots = payload?.team_selection?.slots || {};
   const formationLabel = payload?.team?.formation || '';
   const formationKey = deriveFormationKey(formationLabel);
+  if (season19 && (Object.values(slots).some((slot) => !slot?.player_attributes)
+      || (Array.isArray(payload?.team_selection?.not_selected) && payload.team_selection.not_selected.some((slot) => !slot?.player_attributes)))) {
+    throw new Error(`${S19_UNAVAILABLE} Missing assigned lineup or bench attributes.`);
+  }
   const slotEntries = Object.entries(slots)
     .filter(([, value]) => value && value.player_attributes)
     .sort((a, b) => Number(a[0]) - Number(b[0]));
@@ -271,6 +282,7 @@ const mapTeamPayloadToPlayers = (teamId, payload) => {
       || attrs.player_id,
     );
 
+    const assigned = season19 ? normalizeS19LivePlayer(attrs, assetId, catalog) : {};
     return {
       id: `teamurl:${teamId}:${slotKey}`,
       name,
@@ -289,13 +301,18 @@ const mapTeamPayloadToPlayers = (teamId, payload) => {
       positions: Array.isArray(attrs.positions) && attrs.positions.length > 0
         ? attrs.positions.map(p => getPositionKey(p, stats))
         : [pos],
+      ...assigned,
     };
   };
   const players = slotEntries.map(mapPlayer);
+  if (season19 && players.length !== 5) throw new Error(S19_UNAVAILABLE);
   const bench = (Array.isArray(payload?.team_selection?.not_selected) ? payload.team_selection.not_selected : [])
     .filter((slot) => slot?.player_attributes)
     .map((slot, index) => mapPlayer([`bench-${index}`, slot], index));
 
+  if (season19 && new Set([...players, ...bench].map((p) => p.assetId)).size !== players.length + bench.length) {
+    throw new Error(`${S19_UNAVAILABLE} Duplicate live player assignments.`);
+  }
   const teamLabel = payload?.team?.custom_name || payload?.team?.id || teamId;
   const lineupPlayers = players.length > 0
     ? players
@@ -925,10 +942,10 @@ export const findTeamsByName = (teams, query) => {
     .map((entry) => entry.team);
 };
 
-export const importOpponentFromTeamInput = async (input) => {
+export const importOpponentFromTeamInput = async (input, options) => {
   const teamId = extractTeamIdFromInput(input);
   const payload = await fetchTeamPayload(teamId);
-  const mapped = mapTeamPayloadToPlayers(teamId, payload);
+  const mapped = mapTeamPayloadToPlayers(teamId, payload, options);
 
   if (!hasActivePlayableLineup(mapped.players)) {
     throw new Error('No active lineup found for this team.');
@@ -937,14 +954,14 @@ export const importOpponentFromTeamInput = async (input) => {
   return mapped;
 };
 
-export const fetchTeamLineup = async (teamId) => {
+export const fetchTeamLineup = async (teamId, options) => {
   const normalizedTeamId = normalizeTeamId(teamId);
   if (!normalizedTeamId) {
     throw new Error('Invalid teamId.');
   }
 
   const payload = await fetchTeamPayload(normalizedTeamId);
-  const mapped = mapTeamPayloadToPlayers(normalizedTeamId, payload);
+  const mapped = mapTeamPayloadToPlayers(normalizedTeamId, payload, options);
 
   if (!hasActivePlayableLineup(mapped.players)) {
     throw new Error('No active lineup found for this team.');
