@@ -61,12 +61,13 @@ test('synthetic manifest, wallet, authoritative lineups, actual bundled Step WAS
       assert.equal(raw.model, 'steps'); assert.equal(raw.engineVersion, 'v2.1.1');
       return { key: job.key, results: raw.results, error: raw.error };
     });
-    const rank = await rankStepCandidates({ ...ctx, candidates, baseline, opponent, myHome: true, runner, toEngineLineup: engineLineup, screeningTrials: 4, finalistTrials: 12, maxFinalists: 4 });
-    assert.equal(rank.candidateCount, 12);
-    assert.equal(rank.totalTrials, 96);
+    const rank = await rankStepCandidates({ ...ctx, candidates, baseline, opponent, myHome: true, runner, toEngineLineup: engineLineup, squad, screeningTrials: 4, refinementTrials: 6, selectionTrials: 8, finalistTrials: 16, validationBlocks: 4, maxRefinementCandidates: 16, maxSelection: 8, maxFinalists: 4, maxTotalTrials: 1000 });
+    assert.equal(rank.initialCandidateCount, 12);
+    assert.ok(rank.candidateCount >= 12);
+    assert.equal(rank.totalTrials, rank.stages.reduce((n, s) => n + s.totalTrials, 0));
     assert.ok(rank.baseline);
-    assert.equal(observed, 16);
-    assert.equal(rank.best.summary.trials, 12);
+    assert.equal(observed, rank.stages.reduce((n, s) => n + s.candidateCount * s.blocks * s.scenarioCount, 0));
+    assert.equal(rank.best.summary.trials, 16);
     const own = engineLineup(rank.best.candidate.lineup, rank.best.candidate.formation, rank.best.candidate.tactics, []);
     const opp = engineLineup(opponent.lineup, opponent.formation, opponent.tactics, []);
     const request = makeStepRequest({ ...ctx, home: opp, away: own, myHome: false, trials: 6, seed: 424242, scenarios: [{ key: 'baseline', boosts: [] }, { key: 'item', boosts: [{ boost_type: 'All', boost_position: '', min_boost: 1.05, max_boost: 1.05, decay_charge: 0 }] }] });

@@ -49,36 +49,100 @@ test('small budgets and impossible position-only coverage are bounded; cancellat
   assert.throws(() => buildStepCandidates({ ...ctx, squad, signal: AbortSignal.abort() }), { name: 'AbortError' });
 });
 
-test('actual runner is the only ranker; fresh fixed seeds, opponent order, boosts, and orientation reach it', async () => {
+const smallBudget = { screeningTrials: 6, refinementTrials: 8, selectionTrials: 12, finalistTrials: 48,
+  validationBlocks: 4, maxRefinementCandidates: 12, maxSelection: 6, maxFinalists: 4, maxTotalTrials: 600 };
+
+test('fresh rounds share scenario seeds while holding out independent validation against baseline', async () => {
   const subset = candidates.slice(0, 5);
   const batches = [];
   const runner = async ({ jobs, stage }) => {
     batches.push({ jobs, stage });
-    return (await oracle({ jobs })).map(record => record.key.endsWith(':2') ? { ...record, results: [{ ...record.results[0], wins: 0, losses: record.results[0].trials - 1 }] } : record);
+    return (await oracle({ jobs })).map(record => Number(record.key.split(':')[1]) === 2 ?
+      { ...record, results: [{ ...record.results[0], wins: 0, losses: record.results[0].trials - 1 }] } : record);
   };
-  const args = { ...ctx, candidates: subset, opponent, myHome: false, boosts: [{ name: 'own' }], opponentBoosts: [{ name: 'theirs' }], toEngineLineup: adapter, runner, screeningTrials: 12, finalistTrials: 24, maxFinalists: 3, maxTotalTrials: 132, baseline: subset[2] };
+  const args = { ...ctx, ...smallBudget, candidates: subset, squad, opponent, myHome: false,
+    boosts: [{ name: 'own' }], opponentBoosts: [{ name: 'theirs' }], toEngineLineup: adapter, runner, baseline: subset[2] };
   const result = await rankStepCandidates(args);
-  assert.deepEqual(batches.map(b => [b.stage, b.jobs.length, b.jobs[0].request.seed]), [['screening', 5, 8119], ['final', 3, 8131]]);
+  assert.deepEqual(batches.map(b => b.stage), ['screening', 'refinement', 'selection', 'validation']);
   assert.ok(result.baseline && result.best.index !== result.baseline.index);
-  assert.equal(result.totalTrials, 132);
-  assert.equal(result.screeningSeed + result.screeningTrials, result.finalistSeed);
-  const screeningSeeds = Array.from({ length: result.screeningTrials }, (_, i) => result.screeningSeed + i);
-  const finalistSeeds = Array.from({ length: result.finalistTrials }, (_, i) => result.finalistSeed + i);
-  assert.equal(new Set([...screeningSeeds, ...finalistSeeds]).size, screeningSeeds.length + finalistSeeds.length);
-  await assert.rejects(rankStepCandidates({ ...args, seed: 0xffffffff }), /Seed/);
-  assert.equal(result.best.summary.trials, 24);
-  assert.ok(result.best.summary.winInterval95[0] < result.best.summary.wins / 24);
+  assert.ok(result.recommendation?.quality.supportedImprovement);
+  assert.equal(result.totalTrials, batches.flatMap(b => b.jobs).reduce((n, job) => n + job.request.trials, 0));
+  assert.ok(result.totalTrials <= smallBudget.maxTotalTrials);
+  assert.ok(result.stages.every((stage, i) => i === 0 || stage.seed === result.stages[i - 1].lastSeed + 1));
+  assert.equal(result.best.summary.trials, 48);
+  assert.ok(result.best.summary.winInterval95[0] < result.best.summary.wins / 48);
+  assert.equal(result.initialCandidateCount, 5);
+  assert.ok(result.candidateCount > 5);
   const request = batches[0].jobs[0].request;
   assert.deepEqual(request.home.lineup, opponent.lineup);
-  assert.deepEqual(request.away.lineup, subset[0].lineup);
+  assert.deepEqual(request.away.lineup.map(p => p.id), subset[0].lineup.map(p => p.id));
   assert.deepEqual(request.home.boosts, [{ name: 'theirs' }]);
   assert.deepEqual(request.scenarios, [{ key: 'baseline', boosts: [{ name: 'own' }] }]);
   assert.equal(request.model, 'steps');
   assert.deepEqual(await rankStepCandidates(args), result);
+  await assert.rejects(rankStepCandidates({ ...args, seed: 0xffffffff }), /Seed/);
+});
+
+test('original proposals retain a selection path and refinement explores mixed roles with named takers', async () => {
+  const seen = new Map();
+  // Ensure current authoritative stats/injury are passed, never stale copies
+  // from the proposed lineup snapshot or a cached result.
+  const current = squad.map(p => p.id === 'g0' ? { ...p, injury: 'High', stats: { ...p.stats, GKP: 71 } } : p);
+  const runner = async ({ jobs, stage }) => {
+    seen.set(stage, jobs);
+    return oracle({ jobs });
+  };
+  const result = await rankStepCandidates({ ...ctx, candidates, squad: current, baseline: candidates[10], opponent,
+    myHome: true, toEngineLineup: adapter, runner });
+  const refine = seen.get('refinement');
+  assert.ok(refine.some(({request}) => request.home.tactics.setPieceTaker &&
+    request.home.lineup.filter(p => p.role).length > 1));
+  assert.ok([...seen.values()].flat().every(({request}) => request.home.lineup[0].injury === 'High' && request.home.lineup[0].stats.GKP === 71));
+  const indices = new Set(seen.get('selection').map(({key}) => Number(key.split(':')[1])));
+  const firstByShape = Object.keys(STEP_FORMATION_SLOTS).map(shape => candidates.findIndex(c => c.formation === shape));
+  assert.ok(firstByShape.every(i => indices.has(i)));
+  assert.ok(indices.has(10));
+  assert.equal(result.initialCandidateCount, 256);
+  assert.ok(result.totalTrials <= 20000);
+});
+
+test('held out results never reselect candidates and conditional scenarios remain separately evidenced', async () => {
+  const subset = candidates.slice(0, 5);
+  const variants = ['medium', 'high', 'low'].map(press => ({ key: press, setup: { ...opponent, tactics: { ...opponent.tactics, press } } }));
+  const jobsSeen = [];
+  const runner = async ({ jobs, stage }) => {
+    jobsSeen.push(...jobs);
+    return (await oracle({ jobs })).map(record => {
+      const index = Number(record.key.split(':')[1]);
+      const row = record.results[0];
+      if (stage === 'validation' ? index === 0 : index !== 0)
+        return { ...record, results: [{ ...row, wins: 0, losses: row.trials - 1 }] };
+      return record;
+    });
+  };
+  const args = { ...ctx, ...smallBudget, refinementTrials: 9, maxTotalTrials: 1000,
+    candidates: subset, squad, baseline: subset[2], opponentVariants: variants, myHome: true, toEngineLineup: adapter, runner };
+  const result = await rankStepCandidates(args);
+  assert.equal(result.opponentMode, 'conditional');
+  assert.deepEqual(result.scenarioKeys, variants.map(v => v.key));
+  assert.equal(result.best.index, 0);
+  assert.ok(result.best.summary.expectedPoints < result.baseline.summary.expectedPoints);
+  assert.equal(result.recommendation, null);
+  assert.deepEqual(result.best.scenarioSummaries.map(s => s.summary.trials), [16,16,16]);
+  const byStageCase = new Map();
+  for (const {key,request} of jobsSeen) {
+    const [stage,,scenario,block] = key.split(':');
+    const k = [stage,scenario,block].join(':');
+    assert.equal(request.away.tactics.press, variants[Number(scenario)].setup.tactics.press);
+    if (byStageCase.has(k)) assert.equal(request.seed, byStageCase.get(k));
+    else byStageCase.set(k, request.seed);
+  }
+  assert.equal(new Set(byStageCase.values()).size, byStageCase.size);
+  await assert.rejects(rankStepCandidates({ ...args, opponentVariants: [variants[0],variants[0]] }), /Duplicate/);
 });
 
 test('reject overrun, malformed/incomplete batch and cancellation during runner', async () => {
-  const args = { ...ctx, candidates: candidates.slice(0, 4), opponent, myHome: true, toEngineLineup: adapter, runner: oracle, screeningTrials: 4, finalistTrials: 8, maxFinalists: 2 };
+  const args = { ...ctx, ...smallBudget, candidates: candidates.slice(0, 4), opponent, myHome: true, toEngineLineup: adapter, runner: oracle };
   await assert.rejects(rankStepCandidates({ ...args, maxTotalTrials: 31 }), /total trial budget/);
   await assert.rejects(rankStepCandidates({ ...args, runner: async () => [] }), /Incomplete/);
   await assert.rejects(rankStepCandidates({ ...args, runner: async arg => (await oracle(arg)).map(r => ({ ...r, results: [{ ...r.results[0], wins: 999 }] })) }), /Invalid Step engine result/);
@@ -87,7 +151,6 @@ test('reject overrun, malformed/incomplete batch and cancellation during runner'
   await assert.rejects(rankStepCandidates({ ...args, signal: controller.signal, runner: async arg => { calls++; controller.abort(); return oracle(arg); } }), { name: 'AbortError' });
   assert.equal(calls, 1);
 });
-
 
 test('worker pool abort terminates in-flight jobs and suppresses stale progress', async () => {
   const controller = new AbortController();
